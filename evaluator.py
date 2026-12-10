@@ -645,3 +645,77 @@ def evaluate_judge_answer(
                 temp_audio_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def transcribe_audio(
+    audio_bytes: bytes,
+    audio_mime_type: str = "audio/wav",
+    api_key: Optional[str] = None,
+    model_name: Optional[str] = None,
+) -> str:
+    """Transcribe spoken student answer (Arabic or English with STEM terms) into plain text."""
+    if not audio_bytes or len(audio_bytes) <= 1024:
+        raise EvaluationError("Recorded audio was too short or empty. Please speak clearly for at least 1–2 seconds.")
+
+    resolved_key = resolve_api_key(api_key)
+    resolved_model = resolve_model_name(model_name)
+    client = genai.Client(api_key=resolved_key)
+
+    temp_audio_path: Optional[Path] = None
+    remote_files: list[types.File] = []
+
+    try:
+        ext_map = {
+            "audio/wav": ".wav",
+            "audio/x-wav": ".wav",
+            "audio/mpeg": ".mp3",
+            "audio/mp3": ".mp3",
+            "audio/mp4": ".m4a",
+            "audio/webm": ".webm",
+            "audio/ogg": ".ogg",
+        }
+        suffix = ext_map.get(audio_mime_type.lower(), ".wav")
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix, prefix="capstone_stt_") as tmp:
+            tmp.write(audio_bytes)
+            temp_audio_path = Path(tmp.name)
+
+        audio_media = ProcessedMedia(
+            file_path=temp_audio_path,
+            mime_type=audio_mime_type or "audio/wav",
+            is_audio_only=True,
+            original_size_mb=len(audio_bytes) / (1024 * 1024),
+            processed_size_mb=len(audio_bytes) / (1024 * 1024),
+        )
+        uploaded = _upload_and_wait(
+            client,
+            audio_media,
+            display_name="capstone_qa_voice",
+            timeout_seconds=90,
+        )
+        remote_files.append(uploaded)
+
+        prompt = (
+            "Transcribe the spoken audio accurately word-for-word. "
+            "If the speaker speaks Arabic, write in Arabic and keep any English STEM terms in English. "
+            "If the speaker speaks English, write in English. "
+            "Return ONLY the clean transcript text with no commentary or labels. "
+            "If the audio is silent or unintelligible, return an empty string."
+        )
+        response = _generate_with_retry_and_fallback(
+            client=client,
+            primary_model=resolved_model,
+            contents=[uploaded, prompt],
+            config=types.GenerateContentConfig(temperature=0.0, seed=42),
+        )
+        return (response.text or "").strip()
+    except (MissingApiKeyError, FileUploadTimeoutError, EvaluationError):
+        raise
+    except Exception as exc:
+        raise EvaluationError(f"Voice transcription failed: {exc}") from exc
+    finally:
+        _cleanup_remote_files(client, remote_files)
+        if temp_audio_path and temp_audio_path.exists():
+            try:
+                temp_audio_path.unlink(missing_ok=True)
+            except OSError:
+                pass

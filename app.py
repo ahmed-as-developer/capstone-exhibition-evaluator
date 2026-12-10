@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import sys
@@ -39,6 +40,7 @@ from evaluator import (
     evaluate_judge_answer,
     resolve_model_name,
     test_api_connection,
+    transcribe_audio,
 )
 from media_processor import (
     MediaProcessingError,
@@ -714,17 +716,24 @@ def _render_tab_judge_qa(
     model_name: str,
     is_arabic: bool,
 ) -> None:
-    """Tab 4: Interactive AI Judge Q&A Simulator with text, mic, & audio file fallback."""
+    """Tab 4: Interactive AI Judge Q&A Simulator with inline mic-to-text inside the answer box."""
     rtl_cls = "rtl-text" if is_arabic else ""
     st.subheader("🏛️ Capstone Judge Q&A Simulator (10 Questions)")
     st.caption(
         "Practice defending your project against 10 tough judge questions grounded in your submission "
-        "(and Capstone Challenge, if uploaded). Type your answer, record via microphone, or upload an audio clip."
+        "(and Capstone Challenge, if uploaded). Type your answer or click the microphone button to speak directly into the box."
     )
 
     qa_feedback: dict[int, JudgeAnswerFeedback] = st.session_state.setdefault("qa_feedback", {})
 
     for idx, q in enumerate(evaluation.judge_questions):
+        pending_key = f"qa_pending_transcript_{idx}"
+        text_key = f"qa_text_{idx}"
+        if pending_key in st.session_state:
+            transcript = st.session_state.pop(pending_key)
+            existing = st.session_state.get(text_key, "").strip()
+            st.session_state[text_key] = f"{existing} {transcript}".strip() if existing else transcript
+
         is_open = (idx == 0) or (idx in qa_feedback)
         with st.expander(f"❓ Question {idx + 1} [{q.category}]", expanded=is_open):
             st.markdown(
@@ -733,50 +742,55 @@ def _render_tab_judge_qa(
                 unsafe_allow_html=True,
             )
 
-            answer_text = st.text_area(
-                "Type your answer",
-                key=f"qa_text_{idx}",
-                height=100,
-                placeholder="Write how your team would defend this point at the exhibition booth...",
-            )
-            a_col1, a_col2 = st.columns(2)
-            with a_col1:
+            text_col, mic_col = st.columns([5, 1.5], vertical_alignment="bottom")
+            with text_col:
+                answer_text = st.text_area(
+                    "Type or speak your answer",
+                    key=text_key,
+                    height=110,
+                    placeholder="Type your defense here, or click the microphone button to speak into this box...",
+                )
+            with mic_col:
                 audio_clip = st.audio_input(
-                    "Or record your spoken answer (mic)",
+                    "🎙️ Speak",
                     sample_rate=None,
                     key=f"qa_audio_{idx}",
-                    help="Browser microphone recording requires localhost or HTTPS.",
-                )
-            with a_col2:
-                audio_upload = st.file_uploader(
-                    "Or upload an audio clip (MP3 / WAV / M4A)",
-                    type=["mp3", "wav", "m4a"],
-                    key=f"qa_audio_file_{idx}",
-                    help="Fallback if your browser blocks microphone access.",
+                    help="Speak your answer (requires localhost or HTTPS); your speech is transcribed right into the answer box.",
                 )
 
-            chosen_audio = audio_clip if audio_clip is not None else audio_upload
-            audio_bytes: Optional[bytes] = None
-            audio_mime = "audio/wav"
-            if chosen_audio is not None:
-                audio_bytes = chosen_audio.getvalue()
-                audio_mime = getattr(chosen_audio, "type", None) or "audio/wav"
-                if audio_bytes:
-                    st.audio(audio_bytes, format=audio_mime)
-                    st.caption(f"🎙️ Audio ready ({len(audio_bytes) / 1024:.1f} KB, `{audio_mime}`).")
+            if audio_clip is not None:
+                raw_audio = audio_clip.getvalue()
+                audio_hash = hashlib.sha256(raw_audio).hexdigest() if raw_audio else ""
+                hash_key = f"qa_audio_hash_{idx}"
+                if raw_audio and audio_hash != st.session_state.get(hash_key):
+                    st.session_state[hash_key] = audio_hash
+                    mime = getattr(audio_clip, "type", None) or "audio/wav"
+                    with st.spinner("🎙️ Transcribing your voice into the answer box..."):
+                        try:
+                            spoken_text = transcribe_audio(
+                                audio_bytes=raw_audio,
+                                audio_mime_type=mime,
+                                api_key=api_key_override,
+                                model_name=model_name,
+                            )
+                            if spoken_text:
+                                st.session_state[pending_key] = spoken_text
+                                st.rerun()
+                            else:
+                                st.warning("No speech detected in recording. Try speaking closer to the mic.")
+                        except (MissingApiKeyError, EvaluationError) as exc:
+                            st.error(str(exc))
 
             if st.button("⚖️ Evaluate Answer", key=f"qa_eval_btn_{idx}", type="primary"):
-                if not (answer_text and answer_text.strip()) and not audio_bytes:
-                    st.warning("Please type an answer, record audio, or upload an audio clip first.")
+                if not (answer_text and answer_text.strip()):
+                    st.warning("Please type your answer or speak using the microphone first.")
                 else:
-                    with st.spinner("Judge is listening and evaluating your defense..."):
+                    with st.spinner("Judge is evaluating your defense..."):
                         try:
                             fb = evaluate_judge_answer(
                                 evaluation=evaluation,
                                 question=q,
                                 answer_text=answer_text,
-                                audio_bytes=audio_bytes,
-                                audio_mime_type=audio_mime,
                                 language=language,
                                 api_key=api_key_override,
                                 model_name=model_name,

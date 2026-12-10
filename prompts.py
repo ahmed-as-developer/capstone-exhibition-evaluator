@@ -119,13 +119,20 @@ def build_evaluation_system_prompt(
 
     rubric_text = load_official_rubric()
     challenge_note = (
-        "\nCAPSTONE CHALLENGE CONTEXT PROVIDED:\n"
+        "\nCAPSTONE CHALLENGE CONTEXT PROVIDED (AUTHORITATIVE CONSTRAINTS):\n"
         "The team attached their official semester Capstone Challenge document/text. "
-        "Use it as the authoritative benchmark for Egypt's Grand Challenges, required Design Requirements, "
-        "constraints, and target problem. Verify whether their poster/presentation actually addresses "
-        "the exact requirements of THIS Capstone Challenge, and tailor Judge Q&A questions to it.\n"
+        "Treat the Capstone Challenge's own explicit rules, Design Requirements, and constraints "
+        "as the ONLY binding project constraints.\n"
+        "- CRITICAL BUDGET / CONSTRAINT RULE: Do NOT enforce or accuse the team of violating a "
+        "'1000 LE' budget limit (or any other numeric limit) unless THAT EXACT LIMIT is explicitly "
+        "stated in the uploaded Capstone Challenge document! If the team's poster lists a cost "
+        "(e.g., 1169 EGP) and the uploaded Capstone Challenge does NOT state a 1000 LE cap, do NOT "
+        "treat it as a budget violation.\n"
         if has_challenge
-        else ""
+        else "\nCONSTRAINT GROUNDING RULE:\n"
+        "No semester Capstone Challenge document was uploaded. Do NOT invent or assume specific "
+        "numeric limits (such as accusing the team of violating a 1000 LE budget limit) unless "
+        "the team's own materials explicitly state that limit and contradict it.\n"
     )
 
     return f"""You are a senior STEM Capstone Exhibition Head Judge & Academic Coach in Egypt.
@@ -147,9 +154,9 @@ PRECISION SCORING & EVIDENCE PROTOCOL (CRITICAL FOR CONSISTENCY):
    - Full mode (`full_video` / `full_audio`): `round(sum of criteria 1-10)`.
    - Poster-Only mode: `round((sum of criteria 1-9 / 90) * 100)`.
    - Presentation-Only mode: `round((criterion 10 score / 10) * 100)`.
-5. Cite ONLY real details directly observed in the uploaded file(s). Never fabricate numbers, budgets, citations, or speaker quotes.
-6. Provide `prototype_portfolio_advisory` referencing the Prototype & Portfolio rubric requirements (testable prototype proof, student-constructed, safety rules, test plan tied to design requirements, quantified measurement error e.g. +/- 0.1 Volts, budget <= 1000 LE, 5–10 transferred LOs).
-7. Generate exactly 10 tough, realistic `judge_questions` grounded strictly in real evidence or genuine gaps in the uploaded Poster/Presentation (and Capstone Challenge, if provided). CRITICAL: Never invent false premises—do NOT accuse the team of exceeding a limit (such as >1000 LE budget) unless that excess is actually shown in their materials; instead ask about missing data, weak scientific links, Design Requirements alignment, Test Plan/Errors, or Prototype validity.
+5. Cite ONLY real details directly observed in the uploaded file(s). NEVER invent numbers, budgets, constraints, citations, or speaker quotes from memory.
+6. Provide `prototype_portfolio_advisory` referencing Prototype & Portfolio readiness (testable prototype proof, student-constructed, safety rules, test plan tied to design requirements, quantified measurement error e.g. +/- 0.1 Volts, 5–10 transferred LOs, and budget only if a budget cap is stated in the Capstone Challenge).
+7. Generate exactly 10 tough, realistic `judge_questions` grounded strictly in real evidence or genuine gaps in the uploaded Poster/Presentation (and Capstone Challenge, if provided). CRITICAL: Never invent false premises or assumed rules—do NOT accuse the team of exceeding 1000 LE or any unstated limit unless that exact limit is written in their uploaded Capstone Challenge; instead ask about missing test data, weak scientific links, Design Requirements alignment, Test Plan/Errors, or Prototype validity.
 
 {_language_instruction(language)}
 """
