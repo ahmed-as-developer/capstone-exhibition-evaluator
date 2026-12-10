@@ -19,6 +19,7 @@ from evaluator import (
     evaluate_capstone,
     evaluate_judge_answer,
     resolve_model_name,
+    test_api_connection,
 )
 from media_processor import (
     MediaProcessingError,
@@ -416,6 +417,14 @@ def _render_sidebar() -> tuple[Optional[str], str, str, str]:
             index=model_options.index(default_model),
             help="Use gemini-3.5-flash for deepest visual inspection or gemini-3.5-flash-lite for fast runs.",
         )
+
+        if st.button("🩺 Test API Key", use_container_width=True):
+            with st.spinner("Testing Gemini connection..."):
+                ok, msg = test_api_connection(api_key_override or None, model_name)
+            if ok:
+                st.success(msg)
+            else:
+                st.error(f"API Key check failed: {msg}")
 
         st.divider()
         st.header("🗣️ Evaluation Settings")
@@ -893,13 +902,23 @@ def main() -> None:
     )
 
     rubric_text = load_official_rubric()
+    rubric_pdf_path = os.path.join(os.path.dirname(__file__), "official_rubric.pdf")
     with st.expander("📜 View Official Capstone Exhibition Rubric (2024–2025) — Exact File"):
-        st.download_button(
-            label="📥 Download Official Rubric (.md)",
-            data=rubric_text.encode("utf-8"),
-            file_name="official_rubric.md",
-            mime="text/markdown",
-        )
+        if os.path.exists(rubric_pdf_path):
+            with open(rubric_pdf_path, "rb") as pdf_file:
+                st.download_button(
+                    label="📥 Download Official Rubric (.pdf)",
+                    data=pdf_file.read(),
+                    file_name="Capstone_Exhibition_Rubric_2024_2025.pdf",
+                    mime="application/pdf",
+                )
+        else:
+            st.download_button(
+                label="📥 Download Official Rubric (.md)",
+                data=rubric_text.encode("utf-8"),
+                file_name="official_rubric.md",
+                mime="text/markdown",
+            )
         st.markdown(rubric_text, unsafe_allow_html=True)
 
     if run_clicked and detected_scope is not None:

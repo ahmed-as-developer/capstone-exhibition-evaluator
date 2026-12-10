@@ -160,17 +160,40 @@ def _get_streamlit_secret(name: str) -> str:
 def resolve_api_key(override_key: Optional[str] = None) -> str:
     """Resolve Gemini API key from sidebar override, .env/env var, or Streamlit secrets."""
     load_dotenv(override=True)
-    key = (
+    raw_key = (
         override_key
         or os.getenv("GEMINI_API_KEY")
         or _get_streamlit_secret("GEMINI_API_KEY")
         or ""
-    ).strip()
+    )
+    key = raw_key.strip().strip('"').strip("'")
     if not key or key == "your_gemini_api_key_here":
         raise MissingApiKeyError(
             "GEMINI_API_KEY is missing. Add it to .env, Streamlit Secrets, or enter it in the sidebar."
         )
     return key
+
+
+def test_api_connection(
+    override_key: Optional[str] = None,
+    override_model: Optional[str] = None,
+) -> tuple[bool, str]:
+    """Verify that the configured Gemini API key and model can authenticate and respond."""
+    try:
+        key = resolve_api_key(override_key)
+        model = resolve_model_name(override_model)
+        client = genai.Client(api_key=key)
+        resp = _generate_with_retry_and_fallback(
+            client=client,
+            primary_model=model,
+            contents=["Reply with OK"],
+            config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=8),
+        )
+        if resp and (resp.text is not None or resp.candidates):
+            return True, f"Connected successfully using key `{key[:8]}...`."
+        return False, "API responded with an empty payload."
+    except Exception as exc:
+        return False, str(exc)
 
 
 def resolve_model_name(override_model: Optional[str] = None) -> str:
@@ -278,7 +301,7 @@ def _generate_with_retry_and_fallback(
     last_exc: Optional[Exception] = None
 
     for idx, candidate in enumerate(candidates):
-        max_attempts = 2
+        max_attempts = 3 if idx < 2 else 2
         for attempt in range(1, max_attempts + 1):
             try:
                 if status_callback and (idx > 0 or attempt > 1):
@@ -388,23 +411,14 @@ def evaluate_capstone(
     try:
         contents: list = []
 
-        # If an original official_rubric.pdf exists in the project folder, attach it directly too.
+        # Attach official_rubric.pdf directly if present in the project folder.
         if RUBRIC_PDF_PATH.exists():
-            rubric_pdf_media = ProcessedMedia(
-                file_path=RUBRIC_PDF_PATH,
-                mime_type="application/pdf",
-                original_size_mb=RUBRIC_PDF_PATH.stat().st_size / (1024 * 1024),
-                processed_size_mb=RUBRIC_PDF_PATH.stat().st_size / (1024 * 1024),
+            contents.append(
+                types.Part.from_bytes(
+                    data=RUBRIC_PDF_PATH.read_bytes(),
+                    mime_type="application/pdf",
+                )
             )
-            rubric_file = _upload_and_wait(
-                client,
-                rubric_pdf_media,
-                display_name="official_rubric_pdf",
-                timeout_seconds=120,
-                status_callback=status_callback,
-            )
-            remote_files.append(rubric_file)
-            contents.append(rubric_file)
 
         if poster_media is not None:
             poster_file = _upload_and_wait(
