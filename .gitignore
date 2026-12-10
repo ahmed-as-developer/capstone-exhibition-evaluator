@@ -1,0 +1,17 @@
+# Secrets & environment files (NEVER commit real API keys)
+.env
+.streamlit/secrets.toml
+
+# Evaluation cache & temporary files
+.cache/
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.mp4
+*.mov
+*.webm
+*.mp3
+*.wav
+*.m4a

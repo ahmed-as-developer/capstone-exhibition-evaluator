@@ -1,0 +1,819 @@
+"""Streamlit web application for the Capstone Exhibition AI Evaluator."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime
+from typing import Optional
+
+import pandas as pd
+import streamlit as st
+from dotenv import load_dotenv
+
+from evaluator import (
+    CapstoneEvaluation,
+    EvaluationError,
+    FileUploadTimeoutError,
+    JudgeAnswerFeedback,
+    MissingApiKeyError,
+    evaluate_capstone,
+    evaluate_judge_answer,
+    resolve_model_name,
+)
+from media_processor import (
+    MediaProcessingError,
+    ProcessedMedia,
+    cleanup_temp_files,
+    prepare_poster,
+    prepare_presentation,
+)
+from prompts import load_official_rubric
+
+load_dotenv()
+
+st.set_page_config(
+    page_title="Capstone Exhibition AI Evaluator",
+    page_icon="🎓",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+PROFICIENCY_COLORS = {
+    "Distinguished": ("#0f766e", "#ccfbf1", "🌟 Distinguished"),
+    "Accomplished": ("#1d4ed8", "#dbeafe", "✅ Accomplished"),
+    "Developing": ("#b45309", "#fef3c7", "🛠️ Developing"),
+    "Pre-Novice": ("#b91c1c", "#fee2e2", "⚠️ Pre-Novice"),
+}
+
+
+def _inject_styles(is_arabic: bool) -> None:
+    """Inject modern card styling and optional RTL direction for Arabic feedback."""
+    direction_css = (
+        """
+        .rtl-text {
+            direction: rtl;
+            text-align: right;
+            unicode-bidi: plaintext;
+        }
+        """
+        if is_arabic
+        else """
+        .rtl-text {
+            direction: ltr;
+            text-align: left;
+        }
+        """
+    )
+    st.markdown(
+        f"""
+        <style>
+        .hero-banner {{
+            background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #0f766e 100%);
+            padding: 1.5rem 2rem;
+            border-radius: 16px;
+            color: #ffffff;
+            margin-bottom: 1.25rem;
+            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+        }}
+        .hero-banner h1 {{
+            margin: 0;
+            font-size: 1.9rem;
+            font-weight: 700;
+            color: #ffffff;
+        }}
+        .hero-banner p {{
+            margin: 0.45rem 0 0 0;
+            color: #e2e8f0;
+            font-size: 0.98rem;
+        }}
+        .badge-pill {{
+            display: inline-block;
+            padding: 0.25rem 0.7rem;
+            border-radius: 999px;
+            font-weight: 600;
+            font-size: 0.85rem;
+        }}
+        .coach-card {{
+            border: 1px solid rgba(148, 163, 184, 0.35);
+            border-radius: 12px;
+            padding: 1rem 1.2rem;
+            margin-bottom: 0.85rem;
+            background-color: rgba(248, 250, 252, 0.04);
+        }}
+        {direction_css}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _badge_html(level: str) -> str:
+    fg, bg, label = PROFICIENCY_COLORS.get(level, ("#334155", "#f1f5f9", level))
+    return f'<span class="badge-pill" style="color:{fg};background:{bg};">{label}</span>'
+
+
+def _has_env_api_key() -> bool:
+    load_dotenv(override=True)
+    key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not key:
+        try:
+            key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+        except Exception:
+            key = ""
+    return bool(key and key != "your_gemini_api_key_here")
+
+
+def _detect_team_balance_status(
+    evaluation: CapstoneEvaluation,
+    is_poster_only: bool = False,
+) -> tuple[str, str]:
+    """Derive concise team balance status from Presentation rubric & balance analysis."""
+    if is_poster_only:
+        return "⏸️ Poster-Only (Not Evaluated)", "off"
+    pres_item = next(
+        (c for c in evaluation.rubric_breakdown if "presentation" in c.criterion.lower()),
+        None,
+    )
+    if pres_item and pres_item.proficiency_level == "Pre-Novice":
+        return "⚠️ Monopoly / Imbalance Flagged", "inverse"
+    if pres_item and pres_item.proficiency_level in ("Distinguished", "Accomplished"):
+        return "✅ Balanced Participation", "normal"
+    return "🛠️ Needs Better Balance", "off"
+
+
+def _poster_points_sum(evaluation: CapstoneEvaluation) -> float:
+    """Sum scores of Criteria 1-9 (90% total weight excluding Presentation)."""
+    return sum(
+        c.score
+        for c in evaluation.rubric_breakdown
+        if "presentation" not in c.criterion.lower()
+    )
+
+
+def _build_markdown_report(
+    evaluation: CapstoneEvaluation,
+    language: str,
+    team_members: str,
+    qa_feedback: dict[int, JudgeAnswerFeedback],
+    is_poster_only: bool = False,
+) -> str:
+    """Format the full evaluation into a clean downloadable Markdown report."""
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    mode_label = "Poster Only (Criteria 1–9, normalized to 100%)" if is_poster_only else "Poster + Presentation (Full 100%)"
+    score_line = (
+        f"- **Poster Score:** {_poster_points_sum(evaluation):.1f} / 90 ({evaluation.overall_score}%)"
+        if is_poster_only
+        else f"- **Overall Score:** {evaluation.overall_score} / 100"
+    )
+    lines = [
+        "# Capstone Exhibition AI Evaluator — Evaluation Report",
+        f"- **Generated:** {timestamp}",
+        f"- **Evaluation Mode:** {mode_label}",
+        f"- **Feedback Language:** {language}",
+        f"- **Team Members Input:** {team_members or 'Detected from self-introductions'}",
+        score_line,
+        f"- **Overall Proficiency:** {evaluation.overall_proficiency}",
+        "",
+        "---",
+        "",
+        "## 1. Official Rubric Breakdown (2024–2025)",
+        "",
+        "| # | Criterion | Weight | Score | Proficiency |",
+        "|---|---|---:|---:|---|",
+    ]
+    for idx, item in enumerate(evaluation.rubric_breakdown, start=1):
+        if is_poster_only and "presentation" in item.criterion.lower():
+            lines.append(f"| {idx} | {item.criterion} | {item.weight}% | N/A | Not Evaluated |")
+        else:
+            lines.append(
+                f"| {idx} | {item.criterion} | {item.weight}% | {item.score:.1f} | {item.proficiency_level} |"
+            )
+
+    lines.append("")
+    for idx, item in enumerate(evaluation.rubric_breakdown, start=1):
+        lines.extend(
+            [
+                f"### {idx}. {item.criterion} ({item.score:.1f}/{item.weight} — {item.proficiency_level})",
+                f"- **Strengths:** {item.strengths}",
+                f"- **Gaps & Fixes:** {item.gaps_and_fixes}",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
+            "---",
+            "",
+            "## 2. Poster vs. Speech Alignment & Team Balance",
+            f"- **Poster vs. Speech Alignment:** {evaluation.poster_vs_speech_alignment}",
+            f"- **Team Balance & Anti-Monopoly Check:** {evaluation.team_balance_analysis}",
+            "",
+            "---",
+            "",
+            "## 3. Individual Team Member Coaching",
+            "",
+        ]
+    )
+    if not evaluation.individual_feedback:
+        lines.append("No individual speakers could be distinguished in the recording.\n")
+    else:
+        for member in evaluation.individual_feedback:
+            lines.extend(
+                [
+                    f"### {member.name} ({member.estimated_role_or_section})",
+                    f"- **Strengths:** {member.strengths}",
+                    f"- **Areas to Improve:** {member.areas_to_improve}",
+                    f"- **Pacing:** {member.delivery_tips.pacing}",
+                    f"- **Clarity:** {member.delivery_tips.clarity}",
+                    f"- **Body Language & Voice:** {member.delivery_tips.body_language_and_voice}",
+                    f"- **Filler Words:** {member.delivery_tips.filler_words}",
+                    "",
+                ]
+            )
+
+    lines.extend(
+        [
+            "---",
+            "",
+            "## 4. Prototype & Portfolio Readiness Advisory (Ungraded)",
+        ]
+    )
+    for note in evaluation.prototype_portfolio_advisory:
+        lines.append(f"- {note}")
+
+    lines.extend(["", "---", "", "## 5. Tailored Capstone Judge Q&A Questions", ""])
+    for idx, q in enumerate(evaluation.judge_questions, start=1):
+        lines.extend(
+            [
+                f"### Q{idx} [{q.category}]: {q.question}",
+                f"- **Targeted Gap:** {q.targeted_gap}",
+            ]
+        )
+        if idx - 1 in qa_feedback:
+            fb = qa_feedback[idx - 1]
+            lines.extend(
+                [
+                    f"- **Practice Readiness:** {fb.readiness_rating}",
+                    f"- **Answer Summary:** {fb.answer_summary}",
+                    f"- **What Worked:** {fb.what_worked}",
+                    f"- **Missing / Weak Points:** {fb.missing_or_weak_points}",
+                    f"- **Model Answer Strategy:** {fb.model_answer_strategy}",
+                ]
+            )
+        lines.append("")
+
+    return "\n".join(lines)
+
+
+def _render_sidebar() -> tuple[Optional[str], str, str, str]:
+    """Render sidebar settings and return (api_key_override, model_name, language, team_members)."""
+    with st.sidebar:
+        st.header("⚙️ Configuration")
+
+        env_key_exists = _has_env_api_key()
+        api_key_override: Optional[str] = None
+        if not env_key_exists:
+            st.warning("`GEMINI_API_KEY` was not found in `.env`. Enter your key below to continue.")
+            api_key_override = st.text_input(
+                "Gemini API Key",
+                type="password",
+                placeholder="AIza...",
+                help="Stored only for this browser session.",
+            )
+        else:
+            st.success("Gemini API key loaded from `.env`.")
+            with st.expander("Override API Key (optional)"):
+                api_key_override = st.text_input(
+                    "Custom Gemini API Key",
+                    type="password",
+                    placeholder="Leave blank to use .env",
+                )
+
+        default_model = resolve_model_name()
+        model_options = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+        if default_model not in model_options:
+            model_options.insert(0, default_model)
+        model_name = st.selectbox(
+            "Gemini Model",
+            options=model_options,
+            index=model_options.index(default_model),
+            help="Configurable via GEMINI_MODEL in .env (default: gemini-3.5-flash-lite).",
+        )
+
+        st.divider()
+        st.header("🗣️ Evaluation Settings")
+        language = st.radio(
+            "Feedback Language",
+            options=["Arabic (with English STEM terms)", "English"],
+            index=0,
+            help="Controls the language of your coaching report and Judge Q&A feedback (Arabic keeps STEM terms like Design Requirements & Prototype in English).",
+        )
+
+        team_members = st.text_input(
+            "Team Member Names (optional)",
+            placeholder="e.g. Ahmed Hassan, Salma Adel, Omar Tarek",
+            help="Used when uploading a video/audio presentation to match each student's voice with their name for individual coaching.",
+        )
+
+        st.divider()
+        if st.button("🔄 Reset Results & Session", use_container_width=True):
+            for key in ("evaluation", "eval_language", "eval_team_members", "eval_is_poster_only", "qa_feedback"):
+                st.session_state.pop(key, None)
+            st.rerun()
+
+        st.caption(
+            "📏 **Rubric:** Loaded directly from `official_rubric.md` (Capstone Exhibition Rubric 2024–2025)."
+        )
+        st.caption("🔒 Uploaded media files are deleted from Gemini File API right after evaluation.")
+
+    return (api_key_override or None), model_name, language, team_members
+
+
+def _render_tab_scorecard(
+    evaluation: CapstoneEvaluation,
+    is_arabic: bool,
+    is_poster_only: bool = False,
+) -> None:
+    """Tab 1: Scorecard & 10-criterion interactive breakdown."""
+    balance_label, _ = _detect_team_balance_status(evaluation, is_poster_only=is_poster_only)
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        if is_poster_only:
+            poster_pts = _poster_points_sum(evaluation)
+            st.metric(
+                "Poster Rubric Score (90 pts)",
+                f"{poster_pts:.1f} / 90 ({evaluation.overall_score}%)",
+            )
+        else:
+            st.metric("Total Rubric Score", f"{evaluation.overall_score} / 100")
+    with col2:
+        st.markdown("**Overall Proficiency**")
+        st.markdown(_badge_html(evaluation.overall_proficiency), unsafe_allow_html=True)
+    with col3:
+        st.metric("Team Presentation Balance", balance_label)
+
+    if is_poster_only:
+        st.info(
+            "Poster-Only mode evaluated Criteria 1–9 (90% weight, normalized to 100%). "
+            "Upload a presentation video or audio anytime to also score Criterion 10 (Presentation) and unlock individual speaker coaching."
+        )
+
+    st.divider()
+    st.subheader("📊 Rubric Summary Table")
+
+    rows = []
+    for idx, item in enumerate(evaluation.rubric_breakdown, start=1):
+        skipped_pres = is_poster_only and "presentation" in item.criterion.lower()
+        rows.append(
+            {
+                "#": idx,
+                "Criterion": item.criterion,
+                "Weight (%)": item.weight,
+                "Score": None if skipped_pres else round(item.score, 1),
+                "Proficiency": "Not Evaluated" if skipped_pres else item.proficiency_level,
+            }
+        )
+    df = pd.DataFrame(rows)
+    st.dataframe(
+        df,
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "#": st.column_config.NumberColumn(width="small"),
+            "Weight (%)": st.column_config.NumberColumn(format="%d%%"),
+            "Score": st.column_config.NumberColumn(format="%.1f"),
+        },
+    )
+
+    st.subheader("🔍 Detailed Criterion Breakdown")
+    rtl_cls = "rtl-text" if is_arabic else ""
+    for idx, item in enumerate(evaluation.rubric_breakdown, start=1):
+        skipped_pres = is_poster_only and "presentation" in item.criterion.lower()
+        pct = min(max(item.score / item.weight, 0.0), 1.0) if item.weight else 0.0
+        header = (
+            f"{idx}. {item.criterion} — Not Evaluated (Poster-Only Mode)"
+            if skipped_pres
+            else f"{idx}. {item.criterion} — {item.score:.1f} / {item.weight} pts ({item.proficiency_level})"
+        )
+        expanded = (not skipped_pres) and item.proficiency_level in ("Pre-Novice", "Developing")
+        with st.expander(header, expanded=expanded):
+            if not skipped_pres:
+                st.progress(pct)
+                st.markdown(_badge_html(item.proficiency_level), unsafe_allow_html=True)
+            st.markdown(
+                f'<div class="{rtl_cls}"><strong>✅ Strengths:</strong><br>{item.strengths}</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f'<div class="{rtl_cls}" style="margin-top:0.65rem;"><strong>🛠️ Gaps & Actionable Fixes:</strong><br>{item.gaps_and_fixes}</div>',
+                unsafe_allow_html=True,
+            )
+
+
+def _render_tab_coaching(
+    evaluation: CapstoneEvaluation,
+    is_arabic: bool,
+    is_poster_only: bool = False,
+) -> None:
+    """Tab 2: Individual team member coaching cards."""
+    if is_poster_only:
+        st.info(
+            "🎤 **Poster-Only Mode Active:** Individual speaker coaching, vocal delivery tips, and the "
+            "anti-monopoly speaking check require a Video or Audio presentation upload. Switch to "
+            "**Video Presentation** or **Audio-Only Mode** above whenever you are ready to practice speaking."
+        )
+        return
+
+    rtl_cls = "rtl-text" if is_arabic else ""
+    st.subheader("👥 Team Participation & Anti-Monopoly Check")
+    st.markdown(
+        f'<div class="coach-card {rtl_cls}">{evaluation.team_balance_analysis}</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.subheader("🎤 Individual Student Coaching")
+    if not evaluation.individual_feedback:
+        st.info(
+            "No individual speakers were clearly distinguishable. "
+            "Try providing Team Member Names in the sidebar and ensuring each student introduces themselves at the start."
+        )
+        return
+
+    for member in evaluation.individual_feedback:
+        with st.expander(
+            f"🧑‍🔬 {member.name} — {member.estimated_role_or_section}",
+            expanded=True,
+        ):
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>🌟 Strengths</strong><br>{member.strengths}</div>',
+                    unsafe_allow_html=True,
+                )
+            with c2:
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>🎯 Areas to Improve</strong><br>{member.areas_to_improve}</div>',
+                    unsafe_allow_html=True,
+                )
+
+            st.markdown("**Delivery Coaching Tips**")
+            t1, t2 = st.columns(2)
+            with t1:
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>⏱️ Pacing</strong><br>{member.delivery_tips.pacing}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>🔊 Body Language & Voice</strong><br>{member.delivery_tips.body_language_and_voice}</div>',
+                    unsafe_allow_html=True,
+                )
+            with t2:
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>💡 Clarity</strong><br>{member.delivery_tips.clarity}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>🗣️ Filler Words</strong><br>{member.delivery_tips.filler_words}</div>',
+                    unsafe_allow_html=True,
+                )
+
+
+def _render_tab_insights(evaluation: CapstoneEvaluation, is_arabic: bool) -> None:
+    """Tab 3: Poster vs. Speech alignment, layout audit, and Prototype/Portfolio advisory."""
+    rtl_cls = "rtl-text" if is_arabic else ""
+
+    st.subheader("🔗 Poster vs. Speech Alignment")
+    st.markdown(
+        f'<div class="coach-card {rtl_cls}">{evaluation.poster_vs_speech_alignment}</div>',
+        unsafe_allow_html=True,
+    )
+
+    layout_item = next(
+        (c for c in evaluation.rubric_breakdown if "layout" in c.criterion.lower()),
+        None,
+    )
+    if layout_item:
+        st.subheader("🖼️ Visual Layout & Poster Readability Audit")
+        st.markdown(_badge_html(layout_item.proficiency_level), unsafe_allow_html=True)
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(
+                f'<div class="coach-card {rtl_cls}"><strong>✅ What Works Visually</strong><br>{layout_item.strengths}</div>',
+                unsafe_allow_html=True,
+            )
+        with c2:
+            st.markdown(
+                f'<div class="coach-card {rtl_cls}"><strong>📐 Layout & Citation Fixes</strong><br>{layout_item.gaps_and_fixes}</div>',
+                unsafe_allow_html=True,
+            )
+
+    st.subheader("🧰 Prototype & Portfolio Readiness Advisory (Ungraded)")
+    st.caption(
+        "Advisory check for testable prototype proof, safety rules, budget <= 1000 LE, "
+        "quantified measurement error (e.g., +/- 0.1V), and 5–10 transferred Learning Outcomes."
+    )
+    for note in evaluation.prototype_portfolio_advisory:
+        st.markdown(
+            f'<div class="coach-card {rtl_cls}">📌 {note}</div>',
+            unsafe_allow_html=True,
+        )
+
+
+def _render_tab_judge_qa(
+    evaluation: CapstoneEvaluation,
+    language: str,
+    api_key_override: Optional[str],
+    model_name: str,
+    is_arabic: bool,
+) -> None:
+    """Tab 4: Interactive AI Judge Q&A Simulator with text & st.audio_input."""
+    rtl_cls = "rtl-text" if is_arabic else ""
+    st.subheader("🏛️ Capstone Judge Q&A Simulator")
+    st.caption(
+        "Practice defending your project against 5 tough judge questions tailored to gaps in your poster & presentation. "
+        "Type your answer OR record an audio response below."
+    )
+
+    qa_feedback: dict[int, JudgeAnswerFeedback] = st.session_state.setdefault("qa_feedback", {})
+
+    for idx, q in enumerate(evaluation.judge_questions):
+        is_open = (idx == 0) or (idx in qa_feedback)
+        with st.expander(f"❓ Question {idx + 1} [{q.category}]", expanded=is_open):
+            st.markdown(
+                f'<div class="coach-card {rtl_cls}"><strong>Judge Question:</strong><br>{q.question}'
+                f'<br><br><small><em>🎯 Targets: {q.targeted_gap}</em></small></div>',
+                unsafe_allow_html=True,
+            )
+
+            answer_text = st.text_area(
+                "Type your answer",
+                key=f"qa_text_{idx}",
+                height=100,
+                placeholder="Write how your team would defend this point at the exhibition booth...",
+            )
+            a_col1, a_col2 = st.columns(2)
+            with a_col1:
+                audio_clip = st.audio_input(
+                    "Or record your spoken answer (mic)",
+                    sample_rate=None,
+                    key=f"qa_audio_{idx}",
+                    help="Browser microphone recording requires localhost or HTTPS.",
+                )
+            with a_col2:
+                audio_upload = st.file_uploader(
+                    "Or upload an audio clip (MP3 / WAV / M4A)",
+                    type=["mp3", "wav", "m4a"],
+                    key=f"qa_audio_file_{idx}",
+                    help="Fallback if your browser blocks microphone access.",
+                )
+
+            chosen_audio = audio_clip if audio_clip is not None else audio_upload
+            audio_bytes: Optional[bytes] = None
+            audio_mime = "audio/wav"
+            if chosen_audio is not None:
+                audio_bytes = chosen_audio.getvalue()
+                audio_mime = getattr(chosen_audio, "type", None) or "audio/wav"
+                if audio_bytes:
+                    st.audio(audio_bytes, format=audio_mime)
+                    st.caption(f"🎙️ Audio ready ({len(audio_bytes) / 1024:.1f} KB, `{audio_mime}`).")
+
+            if st.button("⚖️ Evaluate Answer", key=f"qa_eval_btn_{idx}", type="primary"):
+                if not (answer_text and answer_text.strip()) and not audio_bytes:
+                    st.warning("Please type an answer, record audio, or upload an audio clip first.")
+                else:
+                    with st.spinner("Judge is listening and evaluating your defense..."):
+                        try:
+                            fb = evaluate_judge_answer(
+                                evaluation=evaluation,
+                                question=q,
+                                answer_text=answer_text,
+                                audio_bytes=audio_bytes,
+                                audio_mime_type=audio_mime,
+                                language=language,
+                                api_key=api_key_override,
+                                model_name=model_name,
+                            )
+                            qa_feedback[idx] = fb
+                            st.session_state["qa_feedback"] = qa_feedback
+                        except (MissingApiKeyError, EvaluationError) as exc:
+                            st.error(str(exc))
+
+            if idx in qa_feedback:
+                fb = qa_feedback[idx]
+                st.markdown("---")
+                st.markdown(f"**Judge Verdict:** `{fb.readiness_rating}`")
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>📝 Your Answer Summary:</strong><br>{fb.answer_summary}</div>',
+                    unsafe_allow_html=True,
+                )
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.markdown(
+                        f'<div class="coach-card {rtl_cls}"><strong>✅ What Worked</strong><br>{fb.what_worked}</div>',
+                        unsafe_allow_html=True,
+                    )
+                with c2:
+                    st.markdown(
+                        f'<div class="coach-card {rtl_cls}"><strong>⚠️ Missing / Weak Points</strong><br>{fb.missing_or_weak_points}</div>',
+                        unsafe_allow_html=True,
+                    )
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>🏆 Model 30–45s Defense Strategy</strong><br>{fb.model_answer_strategy}</div>',
+                    unsafe_allow_html=True,
+                )
+
+
+def main() -> None:
+    api_key_override, model_name, language, team_members = _render_sidebar()
+    is_arabic = language.startswith("Arabic")
+    _inject_styles(is_arabic)
+
+    st.markdown(
+        """
+        <div class="hero-banner">
+            <h1>🎓 Capstone Exhibition AI Evaluator</h1>
+            <p>Upload your Project Poster and Team Presentation to receive an official 2024–2025 rubric scorecard, individual coaching, and tailored Judge Q&A practice.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.container(border=True):
+        st.subheader("📤 Upload Project Materials")
+        up_col1, up_col2 = st.columns(2)
+
+        with up_col1:
+            poster_upload = st.file_uploader(
+                "1. Project Poster (PNG, JPG, JPEG, or PDF)",
+                type=["png", "jpg", "jpeg", "pdf"],
+                help="High-resolution image or PDF of your Capstone exhibition poster.",
+            )
+            if poster_upload and poster_upload.name.lower().endswith((".png", ".jpg", ".jpeg")):
+                with st.expander("Preview Uploaded Poster"):
+                    st.image(poster_upload.getvalue(), use_container_width=True)
+
+        with up_col2:
+            pres_mode = st.radio(
+                "2. Evaluation Mode",
+                options=[
+                    "Poster Only (No Video/Audio)",
+                    "Video Presentation (MP4 / MOV / WEBM)",
+                    "Audio-Only Mode (MP3 / WAV / M4A — Low Bandwidth)",
+                ],
+                index=1,
+            )
+            poster_only_selected = pres_mode.startswith("Poster Only")
+            pres_upload = None
+            if poster_only_selected:
+                st.info(
+                    "📄 **Poster-Only Mode:** Evaluates all 9 poster rubric criteria (90% weight, "
+                    "normalized to 100%), visual layout, Prototype/Portfolio readiness, and generates 5 Judge Q&A questions."
+                )
+            else:
+                allowed_pres_types = (
+                    ["mp4", "mov", "webm"] if pres_mode.startswith("Video") else ["mp3", "wav", "m4a"]
+                )
+                pres_upload = st.file_uploader(
+                    "Upload Presentation File",
+                    type=allowed_pres_types,
+                    help="Large videos (>20 MB) are automatically compressed to 480p if ffmpeg is available.",
+                )
+
+        force_refresh = st.checkbox(
+            "Force fresh AI re-evaluation (ignore deterministic cache)",
+            value=False,
+            help="By default, re-uploading the exact same poster/settings returns the cached result so your score stays 100% consistent.",
+        )
+
+        ready_to_run = bool(poster_upload) and (poster_only_selected or bool(pres_upload))
+        run_clicked = st.button(
+            "🚀 Run Capstone Exhibition Evaluation",
+            type="primary",
+            use_container_width=True,
+            disabled=not ready_to_run,
+        )
+
+    with st.expander("📜 View Official Capstone Exhibition Rubric (`official_rubric.md`)"):
+        st.markdown(load_official_rubric())
+
+    if run_clicked and ready_to_run and poster_upload:
+        poster_media: Optional[ProcessedMedia] = None
+        pres_media: Optional[ProcessedMedia] = None
+
+        with st.status("Preparing & evaluating your Capstone submission...", expanded=True) as status:
+            try:
+                status.write("📄 Validating and preparing project poster...")
+                poster_media = prepare_poster(poster_upload.name, poster_upload.getvalue())
+                for note in poster_media.notes:
+                    status.write(f"ℹ️ {note}")
+
+                if not poster_only_selected and pres_upload is not None:
+                    status.write("🎬 Processing presentation recording (compressing large video if needed)...")
+                    pres_media = prepare_presentation(pres_upload.name, pres_upload.getvalue())
+                    for note in pres_media.notes:
+                        status.write(f"ℹ️ {note}")
+
+                evaluation = evaluate_capstone(
+                    poster_media=poster_media,
+                    presentation_media=pres_media,
+                    language=language,
+                    team_members=team_members,
+                    api_key=api_key_override,
+                    model_name=model_name,
+                    status_callback=lambda msg: status.write(f"☁️ {msg}"),
+                    use_cache=not force_refresh,
+                )
+
+                st.session_state["evaluation"] = evaluation
+                st.session_state["eval_language"] = language
+                st.session_state["eval_team_members"] = team_members
+                st.session_state["eval_is_poster_only"] = poster_only_selected
+                st.session_state["qa_feedback"] = {}
+                status.update(label="✅ Evaluation complete!", state="complete", expanded=False)
+
+            except MissingApiKeyError as exc:
+                status.update(label="Missing API Key", state="error", expanded=True)
+                st.error(f"🔑 {exc}")
+            except MediaProcessingError as exc:
+                status.update(label="Media Processing Error", state="error", expanded=True)
+                st.error(f"📁 {exc}")
+            except FileUploadTimeoutError as exc:
+                status.update(label="Upload Timeout", state="error", expanded=True)
+                st.error(f"⏳ {exc}")
+            except EvaluationError as exc:
+                status.update(label="Evaluation Failed", state="error", expanded=True)
+                st.error(f"⚠️ {exc}")
+            finally:
+                temp_paths = []
+                if poster_media:
+                    temp_paths.extend(poster_media.temp_paths)
+                if pres_media:
+                    temp_paths.extend(pres_media.temp_paths)
+                cleanup_temp_files(temp_paths)
+
+    evaluation: Optional[CapstoneEvaluation] = st.session_state.get("evaluation")
+    if evaluation:
+        eval_lang = st.session_state.get("eval_language", language)
+        eval_is_poster_only = bool(st.session_state.get("eval_is_poster_only", False))
+        eval_is_arabic = eval_lang.startswith("Arabic")
+        if eval_is_arabic != is_arabic:
+            _inject_styles(eval_is_arabic)
+
+        qa_feedback = st.session_state.get("qa_feedback", {})
+        md_report = _build_markdown_report(
+            evaluation=evaluation,
+            language=eval_lang,
+            team_members=st.session_state.get("eval_team_members", team_members),
+            qa_feedback=qa_feedback,
+            is_poster_only=eval_is_poster_only,
+        )
+
+        export_col1, export_col2 = st.columns([3, 1])
+        with export_col1:
+            if eval_is_poster_only:
+                poster_pts = _poster_points_sum(evaluation)
+                st.success(
+                    f"Poster-Only Evaluation ready — Poster Score: **{poster_pts:.1f}/90 ({evaluation.overall_score}%)** "
+                    f"({evaluation.overall_proficiency})"
+                )
+            else:
+                st.success(
+                    f"Evaluation ready — Overall Score: **{evaluation.overall_score}/100** "
+                    f"({evaluation.overall_proficiency})"
+                )
+        with export_col2:
+            st.download_button(
+                label="📥 Export Report (.md)",
+                data=md_report.encode("utf-8"),
+                file_name=f"capstone_evaluation_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+
+        tab1, tab2, tab3, tab4 = st.tabs(
+            [
+                "📊 Scorecard & Rubric",
+                "🎤 Individual Coaching",
+                "🖼️ Poster & Delivery Insights",
+                "🏛️ AI Judge Q&A Simulator",
+            ]
+        )
+        with tab1:
+            _render_tab_scorecard(evaluation, eval_is_arabic, is_poster_only=eval_is_poster_only)
+        with tab2:
+            _render_tab_coaching(evaluation, eval_is_arabic, is_poster_only=eval_is_poster_only)
+        with tab3:
+            _render_tab_insights(evaluation, eval_is_arabic)
+        with tab4:
+            _render_tab_judge_qa(
+                evaluation=evaluation,
+                language=eval_lang,
+                api_key_override=api_key_override,
+                model_name=model_name,
+                is_arabic=eval_is_arabic,
+            )
+
+
+if __name__ == "__main__":
+    main()
