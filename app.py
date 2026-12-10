@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
+import importlib
 import os
+import sys
 from datetime import datetime
 from typing import Optional
 
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
+
+
+def _sync_local_modules() -> None:
+    """Reload local submodules if their files changed on disk during a Streamlit hot-reload."""
+    mtimes: dict[str, float] = getattr(sys, "_capstone_module_mtimes", {})
+    for mod_name in ("prompts", "media_processor", "evaluator"):
+        mod = sys.modules.get(mod_name)
+        mod_file = getattr(mod, "__file__", None) if mod else None
+        if mod is not None and mod_file and os.path.exists(mod_file):
+            mtime = os.path.getmtime(mod_file)
+            if mtimes.get(mod_name) != mtime:
+                importlib.reload(mod)
+                mtimes[mod_name] = mtime
+    setattr(sys, "_capstone_module_mtimes", mtimes)
+
+
+_sync_local_modules()
 
 from evaluator import (
     CapstoneEvaluation,
