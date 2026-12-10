@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import tempfile
 import time
@@ -16,7 +15,8 @@ from pydantic import BaseModel, Field
 
 from media_processor import ProcessedMedia
 from prompts import (
-    RUBRIC_FILE_PATH,
+    RUBRIC_PDF_PATH,
+    EvaluationScope,
     build_evaluation_system_prompt,
     build_evaluation_user_prompt,
     build_judge_qa_system_prompt,
@@ -27,7 +27,6 @@ load_dotenv()
 ProficiencyLevel = Literal["Distinguished", "Accomplished", "Developing", "Pre-Novice"]
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-EVAL_CACHE_DIR = Path(__file__).with_name(".cache") / "evaluations"
 
 
 class MissingApiKeyError(Exception):
@@ -47,10 +46,19 @@ class RubricCriterionEvaluation(BaseModel):
 
     criterion: str = Field(..., description="Official rubric criterion name.")
     weight: int = Field(..., ge=1, le=25, description="Exact rubric weight percentage.")
+    checklist_audit: str = Field(
+        ...,
+        description="Explicit bullet-by-bullet check using [MET], [PARTIAL], or [MISSING] before scoring.",
+    )
     proficiency_level: ProficiencyLevel = Field(
         ..., description="Must be Distinguished, Accomplished, Developing, or Pre-Novice."
     )
-    score: float = Field(..., ge=0.0, le=25.0, description="Earned score out of criterion weight.")
+    score: float = Field(
+        ...,
+        ge=0.0,
+        le=25.0,
+        description="Earned score out of criterion weight, rounded to nearest 0.5.",
+    )
     strengths: str = Field(..., description="Specific observed strengths supported by evidence.")
     gaps_and_fixes: str = Field(
         ..., description="Specific gaps observed and actionable fixes to reach Distinguished."
@@ -88,7 +96,7 @@ class JudgeQuestion(BaseModel):
 
     category: str = Field(
         ...,
-        description="E.g., Design Requirements, Test Plan & Errors, Scientific Theories & LOs, or Prototype Validity.",
+        description="E.g., Design Requirements, Test Plan & Errors, Scientific Theories & LOs, Presentation, or Prototype Validity.",
     )
     question: str = Field(..., description="Tough, realistic judge question for the exhibition booth.")
     targeted_gap: str = Field(
@@ -270,7 +278,7 @@ def _generate_with_retry_and_fallback(
     last_exc: Optional[Exception] = None
 
     for idx, candidate in enumerate(candidates):
-        max_attempts = 2 if idx == 0 else 2
+        max_attempts = 2
         for attempt in range(1, max_attempts + 1):
             try:
                 if status_callback and (idx > 0 or attempt > 1):
@@ -287,7 +295,6 @@ def _generate_with_retry_and_fallback(
                 if not _is_transient_or_unavailable(exc):
                     raise
                 msg_upper = str(exc).upper()
-                # If 404 NOT_FOUND, don't retry the same missing model—switch immediately.
                 if "404" in msg_upper or "NOT_FOUND" in msg_upper:
                     break
                 if attempt < max_attempts:
@@ -301,132 +308,114 @@ def _generate_with_retry_and_fallback(
     raise EvaluationError(f"Evaluation failed across all available models: {last_exc}")
 
 
-def _normalize_poster_only_scores(result: CapstoneEvaluation) -> CapstoneEvaluation:
-    """Ensure Criterion 10 (Presentation) is 0.0 and overall_score reflects the 90-point poster total."""
-    poster_sum = 0.0
+def _round_half(val: float, max_weight: int) -> float:
+    clamped = max(0.0, min(float(max_weight), float(val)))
+    return round(clamped * 2.0) / 2.0
+
+
+def _normalize_scores_for_scope(
+    result: CapstoneEvaluation,
+    scope: EvaluationScope,
+) -> CapstoneEvaluation:
+    """Round criterion scores to 0.5 and normalize overall_score to match the active evaluation scope."""
+    if scope == "poster_only":
+        poster_sum = 0.0
+        for item in result.rubric_breakdown:
+            if "presentation" in item.criterion.lower():
+                item.score = 0.0
+            else:
+                item.score = _round_half(item.score, item.weight)
+                poster_sum += item.score
+        result.overall_score = max(0, min(100, round((poster_sum / 90.0) * 100.0)))
+        return result
+
+    if scope in ("presentation_video_only", "presentation_audio_only"):
+        pres_item = None
+        for item in result.rubric_breakdown:
+            if "presentation" in item.criterion.lower():
+                item.score = _round_half(item.score, item.weight)
+                pres_item = item
+            else:
+                item.score = 0.0
+        if pres_item is not None:
+            result.overall_score = max(0, min(100, round((pres_item.score / 10.0) * 100.0)))
+            result.overall_proficiency = pres_item.proficiency_level
+        return result
+
+    total = 0.0
     for item in result.rubric_breakdown:
-        if "presentation" in item.criterion.lower():
-            item.score = 0.0
-        else:
-            poster_sum += item.score
-    result.overall_score = max(0, min(100, round((poster_sum / 90.0) * 100.0)))
-    return result
-
-
-def _normalize_full_scores(result: CapstoneEvaluation) -> CapstoneEvaluation:
-    """Ensure overall_score strictly equals the rounded sum of all 10 rubric criteria."""
-    total = sum(item.score for item in result.rubric_breakdown)
+        item.score = _round_half(item.score, item.weight)
+        total += item.score
     result.overall_score = max(0, min(100, round(total)))
     return result
 
 
-def _hash_file_bytes(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(65536):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def compute_evaluation_cache_key(
-    poster_media: ProcessedMedia,
+def determine_evaluation_scope(
+    poster_media: Optional[ProcessedMedia],
     presentation_media: Optional[ProcessedMedia],
-    presentation_mode: str,
-    language: str,
-    team_members: Optional[str],
-    model_name: str,
-) -> str:
-    """Build a deterministic SHA-256 cache key for identical submissions & settings."""
-    h = hashlib.sha256()
-    h.update(_hash_file_bytes(poster_media.file_path).encode("utf-8"))
-    h.update(b"|")
+) -> EvaluationScope:
+    """Resolve the active evaluation scope from provided poster/presentation media."""
+    if poster_media is not None and presentation_media is not None:
+        return "full_audio" if presentation_media.is_audio_only else "full_video"
+    if poster_media is not None:
+        return "poster_only"
     if presentation_media is not None:
-        h.update(_hash_file_bytes(presentation_media.file_path).encode("utf-8"))
-    else:
-        h.update(b"no_presentation")
-    h.update(b"|")
-    h.update(presentation_mode.encode("utf-8"))
-    h.update(b"|")
-    h.update(language.encode("utf-8"))
-    h.update(b"|")
-    h.update((team_members or "").strip().lower().encode("utf-8"))
-    h.update(b"|")
-    h.update(model_name.encode("utf-8"))
-    h.update(b"|")
-    if RUBRIC_FILE_PATH.exists():
-        h.update(_hash_file_bytes(RUBRIC_FILE_PATH).encode("utf-8"))
-    return h.hexdigest()
-
-
-def _load_cached_evaluation(cache_key: str) -> Optional[CapstoneEvaluation]:
-    cache_file = EVAL_CACHE_DIR / f"{cache_key}.json"
-    if not cache_file.exists():
-        return None
-    try:
-        return CapstoneEvaluation.model_validate_json(cache_file.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
-def _save_cached_evaluation(cache_key: str, evaluation: CapstoneEvaluation) -> None:
-    try:
-        EVAL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        cache_file = EVAL_CACHE_DIR / f"{cache_key}.json"
-        cache_file.write_text(evaluation.model_dump_json(indent=2), encoding="utf-8")
-    except Exception:
-        pass
+        return (
+            "presentation_audio_only"
+            if presentation_media.is_audio_only
+            else "presentation_video_only"
+        )
+    raise EvaluationError("Please upload at least a Project Poster or a Presentation recording.")
 
 
 def evaluate_capstone(
-    poster_media: ProcessedMedia,
+    poster_media: Optional[ProcessedMedia] = None,
     presentation_media: Optional[ProcessedMedia] = None,
     language: str = "Arabic (with English STEM terms)",
     team_members: Optional[str] = None,
     api_key: Optional[str] = None,
     model_name: Optional[str] = None,
     status_callback: Optional[Callable[[str], None]] = None,
-    use_cache: bool = True,
 ) -> CapstoneEvaluation:
-    """Upload poster (and optional presentation) to Gemini File API, run deterministic evaluation, and delete remote files."""
+    """Upload poster and/or presentation to Gemini File API, run fresh precise evaluation, and delete remote files."""
+    scope = determine_evaluation_scope(poster_media, presentation_media)
     resolved_key = resolve_api_key(api_key)
     resolved_model = resolve_model_name(model_name)
-
-    if presentation_media is None:
-        presentation_mode = "poster_only"
-    elif presentation_media.is_audio_only:
-        presentation_mode = "audio"
-    else:
-        presentation_mode = "video"
-
-    cache_key = compute_evaluation_cache_key(
-        poster_media=poster_media,
-        presentation_media=presentation_media,
-        presentation_mode=presentation_mode,
-        language=language,
-        team_members=team_members,
-        model_name=resolved_model,
-    )
-    if use_cache:
-        cached = _load_cached_evaluation(cache_key)
-        if cached is not None:
-            if status_callback:
-                status_callback("Loaded deterministic cached evaluation for identical submission.")
-            return cached
 
     client = genai.Client(api_key=resolved_key)
     remote_files: list[types.File] = []
 
     try:
-        poster_file = _upload_and_wait(
-            client,
-            poster_media,
-            display_name="capstone_poster",
-            timeout_seconds=120,
-            status_callback=status_callback,
-        )
-        remote_files.append(poster_file)
+        contents: list = []
 
-        contents: list = [poster_file]
+        # If an original official_rubric.pdf exists in the project folder, attach it directly too.
+        if RUBRIC_PDF_PATH.exists():
+            rubric_pdf_media = ProcessedMedia(
+                file_path=RUBRIC_PDF_PATH,
+                mime_type="application/pdf",
+                original_size_mb=RUBRIC_PDF_PATH.stat().st_size / (1024 * 1024),
+                processed_size_mb=RUBRIC_PDF_PATH.stat().st_size / (1024 * 1024),
+            )
+            rubric_file = _upload_and_wait(
+                client,
+                rubric_pdf_media,
+                display_name="official_rubric_pdf",
+                timeout_seconds=120,
+                status_callback=status_callback,
+            )
+            remote_files.append(rubric_file)
+            contents.append(rubric_file)
+
+        if poster_media is not None:
+            poster_file = _upload_and_wait(
+                client,
+                poster_media,
+                display_name="capstone_poster",
+                timeout_seconds=120,
+                status_callback=status_callback,
+            )
+            remote_files.append(poster_file)
+            contents.append(poster_file)
 
         if presentation_media is not None:
             pres_file = _upload_and_wait(
@@ -440,16 +429,24 @@ def evaluate_capstone(
             contents.append(pres_file)
 
         if status_callback:
-            mode_label = "poster only" if presentation_mode == "poster_only" else "poster & presentation"
-            status_callback(f"Analyzing {mode_label} against Official Rubric using {resolved_model}...")
+            scope_labels = {
+                "poster_only": "poster only",
+                "presentation_video_only": "presentation video only",
+                "presentation_audio_only": "presentation audio only",
+                "full_video": "poster & video presentation",
+                "full_audio": "poster & audio presentation",
+            }
+            status_callback(
+                f"Analyzing {scope_labels[scope]} against Official Rubric using {resolved_model}..."
+            )
 
         system_prompt = build_evaluation_system_prompt(
             language=language,
-            presentation_mode=presentation_mode,
+            scope=scope,
         )
         user_prompt = build_evaluation_user_prompt(
             team_members=team_members,
-            presentation_mode=presentation_mode,
+            scope=scope,
         )
         contents.append(user_prompt)
 
@@ -462,6 +459,8 @@ def evaluate_capstone(
                 response_mime_type="application/json",
                 response_schema=CapstoneEvaluation,
                 temperature=0.0,
+                top_p=0.1,
+                top_k=1,
                 seed=42,
             ),
             status_callback=status_callback,
@@ -476,13 +475,7 @@ def evaluate_capstone(
         if parsed is None:
             raise EvaluationError("Gemini returned an empty evaluation response.")
 
-        if presentation_mode == "poster_only":
-            parsed = _normalize_poster_only_scores(parsed)
-        else:
-            parsed = _normalize_full_scores(parsed)
-
-        _save_cached_evaluation(cache_key, parsed)
-        return parsed
+        return _normalize_scores_for_scope(parsed, scope)
 
     except (MissingApiKeyError, FileUploadTimeoutError, EvaluationError):
         raise
@@ -569,7 +562,7 @@ def evaluate_judge_answer(
             contents.append(uploaded_audio)
             context_prompt += (
                 "The student recorded their oral response in the attached audio clip. "
-                "Transcribe/listen carefully to their spoken answer (Arabic or English)"
+                "Listen carefully to their spoken answer (Arabic or English)"
             )
             if has_text and answer_text:
                 context_prompt += f" and also consider their written notes: {answer_text.strip()}"
@@ -588,6 +581,8 @@ def evaluate_judge_answer(
                 response_mime_type="application/json",
                 response_schema=JudgeAnswerFeedback,
                 temperature=0.0,
+                top_p=0.1,
+                top_k=1,
                 seed=42,
             ),
         )

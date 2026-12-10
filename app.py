@@ -27,7 +27,7 @@ from media_processor import (
     prepare_poster,
     prepare_presentation,
 )
-from prompts import load_official_rubric
+from prompts import EvaluationScope, load_official_rubric
 
 load_dotenv()
 
@@ -39,15 +39,19 @@ st.set_page_config(
 )
 
 PROFICIENCY_COLORS = {
-    "Distinguished": ("#0f766e", "#ccfbf1", "🌟 Distinguished"),
-    "Accomplished": ("#1d4ed8", "#dbeafe", "✅ Accomplished"),
-    "Developing": ("#b45309", "#fef3c7", "🛠️ Developing"),
-    "Pre-Novice": ("#b91c1c", "#fee2e2", "⚠️ Pre-Novice"),
+    "Distinguished": ("#065f46", "#6ee7b7", "🌟 Distinguished"),
+    "Accomplished": ("#1e3a8a", "#93c5fd", "✅ Accomplished"),
+    "Developing": ("#78350f", "#fcd34d", "🛠️ Developing"),
+    "Pre-Novice": ("#7f1d1d", "#fca5a5", "⚠️ Pre-Novice"),
 }
+
+DEVELOPER_NAME = "Ahmed Elkhalafawy"
+WHATSAPP_DISPLAY = "01223960614"
+WHATSAPP_URL = "https://wa.me/201223960614"
 
 
 def _inject_styles(is_arabic: bool) -> None:
-    """Inject modern card styling and optional RTL direction for Arabic feedback."""
+    """Inject modern animated gradients, color accents, hover cards, and RTL text support."""
     direction_css = (
         """
         .rtl-text {
@@ -67,38 +71,119 @@ def _inject_styles(is_arabic: bool) -> None:
     st.markdown(
         f"""
         <style>
+        @keyframes heroGradient {{
+            0% {{ background-position: 0% 50%; }}
+            50% {{ background-position: 100% 50%; }}
+            100% {{ background-position: 0% 50%; }}
+        }}
+        @keyframes fadeSlideUp {{
+            from {{ opacity: 0; transform: translateY(10px); }}
+            to {{ opacity: 1; transform: translateY(0); }}
+        }}
         .hero-banner {{
-            background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #0f766e 100%);
-            padding: 1.5rem 2rem;
-            border-radius: 16px;
+            background: linear-gradient(135deg, #0f172a, #1d4ed8, #0ea5e9, #0d9488);
+            background-size: 260% 260%;
+            animation: heroGradient 10s ease infinite;
+            padding: 1.75rem 2.1rem;
+            border-radius: 18px;
             color: #ffffff;
-            margin-bottom: 1.25rem;
-            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+            margin-bottom: 1.35rem;
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            box-shadow: 0 12px 32px rgba(14, 165, 233, 0.22);
         }}
         .hero-banner h1 {{
             margin: 0;
-            font-size: 1.9rem;
-            font-weight: 700;
+            font-size: 2rem;
+            font-weight: 800;
+            letter-spacing: -0.02em;
             color: #ffffff;
         }}
         .hero-banner p {{
-            margin: 0.45rem 0 0 0;
-            color: #e2e8f0;
-            font-size: 0.98rem;
+            margin: 0.5rem 0 0 0;
+            color: #e0f2fe;
+            font-size: 1rem;
+        }}
+        .hero-chip-row {{
+            margin-top: 0.9rem;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+        }}
+        .hero-chip {{
+            background: rgba(15, 23, 42, 0.45);
+            border: 1px solid rgba(224, 242, 254, 0.3);
+            padding: 0.25rem 0.75rem;
+            border-radius: 999px;
+            font-size: 0.82rem;
+            color: #f8fafc;
+            font-weight: 600;
         }}
         .badge-pill {{
             display: inline-block;
-            padding: 0.25rem 0.7rem;
+            padding: 0.3rem 0.8rem;
             border-radius: 999px;
-            font-weight: 600;
-            font-size: 0.85rem;
+            font-weight: 700;
+            font-size: 0.86rem;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
         }}
         .coach-card {{
-            border: 1px solid rgba(148, 163, 184, 0.35);
+            border: 1px solid rgba(56, 189, 248, 0.25);
+            border-left: 4px solid #0ea5e9;
             border-radius: 12px;
             padding: 1rem 1.2rem;
             margin-bottom: 0.85rem;
-            background-color: rgba(248, 250, 252, 0.04);
+            background: linear-gradient(145deg, rgba(30, 41, 59, 0.55), rgba(15, 23, 42, 0.75));
+            transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+            animation: fadeSlideUp 0.35s ease-out;
+        }}
+        .coach-card:hover {{
+            transform: translateY(-2px);
+            box-shadow: 0 8px 20px rgba(14, 165, 233, 0.16);
+            border-color: rgba(56, 189, 248, 0.6);
+        }}
+        .audit-box {{
+            border: 1px dashed rgba(45, 212, 191, 0.45);
+            border-radius: 10px;
+            padding: 0.8rem 1rem;
+            margin: 0.6rem 0;
+            background: rgba(13, 148, 136, 0.1);
+            font-size: 0.92rem;
+        }}
+        .mode-banner {{
+            border-radius: 12px;
+            padding: 0.8rem 1.1rem;
+            margin: 0.75rem 0;
+            background: linear-gradient(90deg, rgba(14, 165, 233, 0.18), rgba(16, 185, 129, 0.16));
+            border: 1px solid rgba(56, 189, 248, 0.4);
+            font-weight: 600;
+        }}
+        .dev-footer {{
+            margin-top: 2rem;
+            padding: 1.1rem 1.5rem;
+            border-radius: 14px;
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.85), rgba(30, 58, 138, 0.45));
+            border: 1px solid rgba(56, 189, 248, 0.3);
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.75rem;
+        }}
+        .wa-btn {{
+            display: inline-block;
+            background: linear-gradient(135deg, #16a34a, #22c55e);
+            color: #ffffff !important;
+            text-decoration: none;
+            padding: 0.42rem 0.95rem;
+            border-radius: 999px;
+            font-weight: 700;
+            font-size: 0.88rem;
+            box-shadow: 0 4px 14px rgba(34, 197, 94, 0.32);
+            transition: transform 0.18s ease, box-shadow 0.18s ease;
+        }}
+        .wa-btn:hover {{
+            transform: translateY(-1px);
+            box-shadow: 0 6px 18px rgba(34, 197, 94, 0.45);
         }}
         {direction_css}
         </style>
@@ -108,7 +193,7 @@ def _inject_styles(is_arabic: bool) -> None:
 
 
 def _badge_html(level: str) -> str:
-    fg, bg, label = PROFICIENCY_COLORS.get(level, ("#334155", "#f1f5f9", level))
+    fg, bg, label = PROFICIENCY_COLORS.get(level, ("#0f172a", "#e2e8f0", level))
     return f'<span class="badge-pill" style="color:{fg};background:{bg};">{label}</span>'
 
 
@@ -123,12 +208,20 @@ def _has_env_api_key() -> bool:
     return bool(key and key != "your_gemini_api_key_here")
 
 
+def _is_presentation_only(scope: str) -> bool:
+    return scope in ("presentation_video_only", "presentation_audio_only")
+
+
+def _is_poster_only(scope: str) -> bool:
+    return scope == "poster_only"
+
+
 def _detect_team_balance_status(
     evaluation: CapstoneEvaluation,
-    is_poster_only: bool = False,
+    scope: str,
 ) -> tuple[str, str]:
-    """Derive concise team balance status from Presentation rubric & balance analysis."""
-    if is_poster_only:
+    """Derive concise team balance status from Presentation rubric & scope."""
+    if _is_poster_only(scope):
         return "⏸️ Poster-Only (Not Evaluated)", "off"
     pres_item = next(
         (c for c in evaluation.rubric_breakdown if "presentation" in c.criterion.lower()),
@@ -142,7 +235,6 @@ def _detect_team_balance_status(
 
 
 def _poster_points_sum(evaluation: CapstoneEvaluation) -> float:
-    """Sum scores of Criteria 1-9 (90% total weight excluding Presentation)."""
     return sum(
         c.score
         for c in evaluation.rubric_breakdown
@@ -150,25 +242,41 @@ def _poster_points_sum(evaluation: CapstoneEvaluation) -> float:
     )
 
 
+def _presentation_points_sum(evaluation: CapstoneEvaluation) -> float:
+    pres = next(
+        (c for c in evaluation.rubric_breakdown if "presentation" in c.criterion.lower()),
+        None,
+    )
+    return pres.score if pres else 0.0
+
+
 def _build_markdown_report(
     evaluation: CapstoneEvaluation,
     language: str,
     team_members: str,
     qa_feedback: dict[int, JudgeAnswerFeedback],
-    is_poster_only: bool = False,
+    scope: str,
 ) -> str:
     """Format the full evaluation into a clean downloadable Markdown report."""
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    mode_label = "Poster Only (Criteria 1–9, normalized to 100%)" if is_poster_only else "Poster + Presentation (Full 100%)"
-    score_line = (
-        f"- **Poster Score:** {_poster_points_sum(evaluation):.1f} / 90 ({evaluation.overall_score}%)"
-        if is_poster_only
-        else f"- **Overall Score:** {evaluation.overall_score} / 100"
-    )
+    scope_titles = {
+        "poster_only": "Poster Only (Criteria 1–9, 90% weight normalized to 100%)",
+        "presentation_video_only": "Presentation Video Only (Criterion 10, 10% weight normalized to 100%)",
+        "presentation_audio_only": "Presentation Audio Only (Criterion 10, 10% weight normalized to 100%)",
+        "full_video": "Full Capstone Evaluation (Poster + Video = 100%)",
+        "full_audio": "Full Capstone Evaluation (Poster + Audio = 100%)",
+    }
+    if _is_poster_only(scope):
+        score_line = f"- **Poster Score:** {_poster_points_sum(evaluation):.1f} / 90 ({evaluation.overall_score}%)"
+    elif _is_presentation_only(scope):
+        score_line = f"- **Presentation Score:** {_presentation_points_sum(evaluation):.1f} / 10 ({evaluation.overall_score}%)"
+    else:
+        score_line = f"- **Overall Score:** {evaluation.overall_score} / 100"
+
     lines = [
         "# Capstone Exhibition AI Evaluator — Evaluation Report",
         f"- **Generated:** {timestamp}",
-        f"- **Evaluation Mode:** {mode_label}",
+        f"- **Evaluation Scope:** {scope_titles.get(scope, scope)}",
         f"- **Feedback Language:** {language}",
         f"- **Team Members Input:** {team_members or 'Detected from self-introductions'}",
         score_line,
@@ -182,7 +290,9 @@ def _build_markdown_report(
         "|---|---|---:|---:|---|",
     ]
     for idx, item in enumerate(evaluation.rubric_breakdown, start=1):
-        if is_poster_only and "presentation" in item.criterion.lower():
+        is_pres = "presentation" in item.criterion.lower()
+        not_eval = (_is_poster_only(scope) and is_pres) or (_is_presentation_only(scope) and not is_pres)
+        if not_eval:
             lines.append(f"| {idx} | {item.criterion} | {item.weight}% | N/A | Not Evaluated |")
         else:
             lines.append(
@@ -194,6 +304,7 @@ def _build_markdown_report(
         lines.extend(
             [
                 f"### {idx}. {item.criterion} ({item.score:.1f}/{item.weight} — {item.proficiency_level})",
+                f"- **Checklist Audit:** {item.checklist_audit}",
                 f"- **Strengths:** {item.strengths}",
                 f"- **Gaps & Fixes:** {item.gaps_and_fixes}",
                 "",
@@ -215,7 +326,7 @@ def _build_markdown_report(
         ]
     )
     if not evaluation.individual_feedback:
-        lines.append("No individual speakers could be distinguished in the recording.\n")
+        lines.append("No individual speakers evaluated.\n")
     else:
         for member in evaluation.individual_feedback:
             lines.extend(
@@ -262,6 +373,12 @@ def _build_markdown_report(
             )
         lines.append("")
 
+    lines.extend(
+        [
+            "---",
+            f"*Developed by {DEVELOPER_NAME} | WhatsApp: {WHATSAPP_DISPLAY}*",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -273,7 +390,7 @@ def _render_sidebar() -> tuple[Optional[str], str, str, str]:
         env_key_exists = _has_env_api_key()
         api_key_override: Optional[str] = None
         if not env_key_exists:
-            st.warning("`GEMINI_API_KEY` was not found in `.env`. Enter your key below to continue.")
+            st.warning("`GEMINI_API_KEY` was not found. Enter your key below to continue.")
             api_key_override = st.text_input(
                 "Gemini API Key",
                 type="password",
@@ -281,12 +398,12 @@ def _render_sidebar() -> tuple[Optional[str], str, str, str]:
                 help="Stored only for this browser session.",
             )
         else:
-            st.success("Gemini API key loaded from `.env`.")
+            st.success("Gemini API key configured.")
             with st.expander("Override API Key (optional)"):
                 api_key_override = st.text_input(
                     "Custom Gemini API Key",
                     type="password",
-                    placeholder="Leave blank to use .env",
+                    placeholder="Leave blank to use configured key",
                 )
 
         default_model = resolve_model_name()
@@ -297,7 +414,7 @@ def _render_sidebar() -> tuple[Optional[str], str, str, str]:
             "Gemini Model",
             options=model_options,
             index=model_options.index(default_model),
-            help="Configurable via GEMINI_MODEL in .env (default: gemini-3.5-flash-lite).",
+            help="Use gemini-3.5-flash for deepest visual inspection or gemini-3.5-flash-lite for fast runs.",
         )
 
         st.divider()
@@ -306,25 +423,38 @@ def _render_sidebar() -> tuple[Optional[str], str, str, str]:
             "Feedback Language",
             options=["Arabic (with English STEM terms)", "English"],
             index=0,
-            help="Controls the language of your coaching report and Judge Q&A feedback (Arabic keeps STEM terms like Design Requirements & Prototype in English).",
+            help="Controls the language of your coaching report and Judge Q&A feedback.",
         )
 
         team_members = st.text_input(
             "Team Member Names (optional)",
             placeholder="e.g. Ahmed Hassan, Salma Adel, Omar Tarek",
-            help="Used when uploading a video/audio presentation to match each student's voice with their name for individual coaching.",
+            help="Used when uploading a Video/Audio presentation to match each student's voice with their name.",
         )
 
         st.divider()
         if st.button("🔄 Reset Results & Session", use_container_width=True):
-            for key in ("evaluation", "eval_language", "eval_team_members", "eval_is_poster_only", "qa_feedback"):
+            for key in (
+                "evaluation",
+                "eval_language",
+                "eval_team_members",
+                "eval_scope",
+                "qa_feedback",
+            ):
                 st.session_state.pop(key, None)
             st.rerun()
 
-        st.caption(
-            "📏 **Rubric:** Loaded directly from `official_rubric.md` (Capstone Exhibition Rubric 2024–2025)."
+        st.divider()
+        st.markdown(
+            f"""
+            <div style="padding:0.75rem;border-radius:10px;background:rgba(14,165,233,0.12);border:1px solid rgba(56,189,248,0.3);">
+                <strong>👨‍💻 Developed by {DEVELOPER_NAME}</strong><br>
+                <span style="font-size:0.86rem;">Need help or feedback?</span><br><br>
+                <a class="wa-btn" href="{WHATSAPP_URL}" target="_blank">💬 WhatsApp: {WHATSAPP_DISPLAY}</a>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
-        st.caption("🔒 Uploaded media files are deleted from Gemini File API right after evaluation.")
 
     return (api_key_override or None), model_name, language, team_members
 
@@ -332,18 +462,24 @@ def _render_sidebar() -> tuple[Optional[str], str, str, str]:
 def _render_tab_scorecard(
     evaluation: CapstoneEvaluation,
     is_arabic: bool,
-    is_poster_only: bool = False,
+    scope: str,
 ) -> None:
     """Tab 1: Scorecard & 10-criterion interactive breakdown."""
-    balance_label, _ = _detect_team_balance_status(evaluation, is_poster_only=is_poster_only)
+    balance_label, _ = _detect_team_balance_status(evaluation, scope=scope)
+    poster_only = _is_poster_only(scope)
+    pres_only = _is_presentation_only(scope)
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        if is_poster_only:
-            poster_pts = _poster_points_sum(evaluation)
+        if poster_only:
             st.metric(
                 "Poster Rubric Score (90 pts)",
-                f"{poster_pts:.1f} / 90 ({evaluation.overall_score}%)",
+                f"{_poster_points_sum(evaluation):.1f} / 90 ({evaluation.overall_score}%)",
+            )
+        elif pres_only:
+            st.metric(
+                "Presentation Score (10 pts)",
+                f"{_presentation_points_sum(evaluation):.1f} / 10 ({evaluation.overall_score}%)",
             )
         else:
             st.metric("Total Rubric Score", f"{evaluation.overall_score} / 100")
@@ -353,10 +489,15 @@ def _render_tab_scorecard(
     with col3:
         st.metric("Team Presentation Balance", balance_label)
 
-    if is_poster_only:
+    if poster_only:
         st.info(
-            "Poster-Only mode evaluated Criteria 1–9 (90% weight, normalized to 100%). "
-            "Upload a presentation video or audio anytime to also score Criterion 10 (Presentation) and unlock individual speaker coaching."
+            "📄 **Poster-Only Mode:** Scored Criteria 1–9 (90% weight, normalized to 100%). "
+            "Upload a presentation video or audio in Section 2 anytime to also score Presentation Skills."
+        )
+    elif pres_only:
+        st.info(
+            "🎤 **Presentation-Only Mode:** Scored Criterion 10 (Presentation Skills, 10% weight normalized to 100%) "
+            "plus Individual Speaker Coaching and the Anti-Monopoly Check. Upload a poster in Section 1 to score Criteria 1–9."
         )
 
     st.divider()
@@ -364,14 +505,15 @@ def _render_tab_scorecard(
 
     rows = []
     for idx, item in enumerate(evaluation.rubric_breakdown, start=1):
-        skipped_pres = is_poster_only and "presentation" in item.criterion.lower()
+        is_pres = "presentation" in item.criterion.lower()
+        skipped = (poster_only and is_pres) or (pres_only and not is_pres)
         rows.append(
             {
                 "#": idx,
                 "Criterion": item.criterion,
                 "Weight (%)": item.weight,
-                "Score": None if skipped_pres else round(item.score, 1),
-                "Proficiency": "Not Evaluated" if skipped_pres else item.proficiency_level,
+                "Score": None if skipped else round(item.score, 1),
+                "Proficiency": "Not Evaluated" if skipped else item.proficiency_level,
             }
         )
     df = pd.DataFrame(rows)
@@ -386,21 +528,33 @@ def _render_tab_scorecard(
         },
     )
 
-    st.subheader("🔍 Detailed Criterion Breakdown")
+    st.subheader("🔍 Detailed Criterion Breakdown & Checklist Audit")
     rtl_cls = "rtl-text" if is_arabic else ""
     for idx, item in enumerate(evaluation.rubric_breakdown, start=1):
-        skipped_pres = is_poster_only and "presentation" in item.criterion.lower()
+        is_pres = "presentation" in item.criterion.lower()
+        skipped = (poster_only and is_pres) or (pres_only and not is_pres)
         pct = min(max(item.score / item.weight, 0.0), 1.0) if item.weight else 0.0
-        header = (
-            f"{idx}. {item.criterion} — Not Evaluated (Poster-Only Mode)"
-            if skipped_pres
-            else f"{idx}. {item.criterion} — {item.score:.1f} / {item.weight} pts ({item.proficiency_level})"
-        )
-        expanded = (not skipped_pres) and item.proficiency_level in ("Pre-Novice", "Developing")
+
+        if skipped:
+            header = f"{idx}. {item.criterion} — Not Evaluated in this mode"
+            expanded = False
+        else:
+            header = (
+                f"{idx}. {item.criterion} — {item.score:.1f} / {item.weight} pts "
+                f"({item.proficiency_level})"
+            )
+            expanded = (pres_only and is_pres) or (
+                not pres_only and item.proficiency_level in ("Pre-Novice", "Developing")
+            )
+
         with st.expander(header, expanded=expanded):
-            if not skipped_pres:
+            if not skipped:
                 st.progress(pct)
                 st.markdown(_badge_html(item.proficiency_level), unsafe_allow_html=True)
+                st.markdown(
+                    f'<div class="audit-box {rtl_cls}"><strong>📋 Rubric Checklist Audit:</strong><br>{item.checklist_audit}</div>',
+                    unsafe_allow_html=True,
+                )
             st.markdown(
                 f'<div class="{rtl_cls}"><strong>✅ Strengths:</strong><br>{item.strengths}</div>',
                 unsafe_allow_html=True,
@@ -414,14 +568,13 @@ def _render_tab_scorecard(
 def _render_tab_coaching(
     evaluation: CapstoneEvaluation,
     is_arabic: bool,
-    is_poster_only: bool = False,
+    scope: str,
 ) -> None:
     """Tab 2: Individual team member coaching cards."""
-    if is_poster_only:
+    if _is_poster_only(scope):
         st.info(
             "🎤 **Poster-Only Mode Active:** Individual speaker coaching, vocal delivery tips, and the "
-            "anti-monopoly speaking check require a Video or Audio presentation upload. Switch to "
-            "**Video Presentation** or **Audio-Only Mode** above whenever you are ready to practice speaking."
+            "anti-monopoly speaking check require a Video or Audio presentation in Section 2."
         )
         return
 
@@ -479,7 +632,11 @@ def _render_tab_coaching(
                 )
 
 
-def _render_tab_insights(evaluation: CapstoneEvaluation, is_arabic: bool) -> None:
+def _render_tab_insights(
+    evaluation: CapstoneEvaluation,
+    is_arabic: bool,
+    scope: str,
+) -> None:
     """Tab 3: Poster vs. Speech alignment, layout audit, and Prototype/Portfolio advisory."""
     rtl_cls = "rtl-text" if is_arabic else ""
 
@@ -489,29 +646,30 @@ def _render_tab_insights(evaluation: CapstoneEvaluation, is_arabic: bool) -> Non
         unsafe_allow_html=True,
     )
 
-    layout_item = next(
-        (c for c in evaluation.rubric_breakdown if "layout" in c.criterion.lower()),
-        None,
-    )
-    if layout_item:
-        st.subheader("🖼️ Visual Layout & Poster Readability Audit")
-        st.markdown(_badge_html(layout_item.proficiency_level), unsafe_allow_html=True)
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown(
-                f'<div class="coach-card {rtl_cls}"><strong>✅ What Works Visually</strong><br>{layout_item.strengths}</div>',
-                unsafe_allow_html=True,
-            )
-        with c2:
-            st.markdown(
-                f'<div class="coach-card {rtl_cls}"><strong>📐 Layout & Citation Fixes</strong><br>{layout_item.gaps_and_fixes}</div>',
-                unsafe_allow_html=True,
-            )
+    if not _is_presentation_only(scope):
+        layout_item = next(
+            (c for c in evaluation.rubric_breakdown if "layout" in c.criterion.lower()),
+            None,
+        )
+        if layout_item:
+            st.subheader("🖼️ Visual Layout & Poster Readability Audit")
+            st.markdown(_badge_html(layout_item.proficiency_level), unsafe_allow_html=True)
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>✅ What Works Visually</strong><br>{layout_item.strengths}</div>',
+                    unsafe_allow_html=True,
+                )
+            with c2:
+                st.markdown(
+                    f'<div class="coach-card {rtl_cls}"><strong>📐 Layout & Citation Fixes</strong><br>{layout_item.gaps_and_fixes}</div>',
+                    unsafe_allow_html=True,
+                )
 
     st.subheader("🧰 Prototype & Portfolio Readiness Advisory (Ungraded)")
     st.caption(
-        "Advisory check for testable prototype proof, safety rules, budget <= 1000 LE, "
-        "quantified measurement error (e.g., +/- 0.1V), and 5–10 transferred Learning Outcomes."
+        "Based on Prototype (50%) & Portfolio (20% + 30%) tables: testable prototype proof, student-built, "
+        "safety rules, budget <= 1000 LE, quantified error (e.g. +/- 0.1 Volts), and 5–10 transferred LOs."
     )
     for note in evaluation.prototype_portfolio_advisory:
         st.markdown(
@@ -527,12 +685,12 @@ def _render_tab_judge_qa(
     model_name: str,
     is_arabic: bool,
 ) -> None:
-    """Tab 4: Interactive AI Judge Q&A Simulator with text & st.audio_input."""
+    """Tab 4: Interactive AI Judge Q&A Simulator with text, mic, & audio file fallback."""
     rtl_cls = "rtl-text" if is_arabic else ""
     st.subheader("🏛️ Capstone Judge Q&A Simulator")
     st.caption(
-        "Practice defending your project against 5 tough judge questions tailored to gaps in your poster & presentation. "
-        "Type your answer OR record an audio response below."
+        "Practice defending your project against 5 tough judge questions tailored to your submission. "
+        "Type your answer, record via microphone, or upload an audio clip."
     )
 
     qa_feedback: dict[int, JudgeAnswerFeedback] = st.session_state.setdefault("qa_feedback", {})
@@ -624,6 +782,25 @@ def _render_tab_judge_qa(
                 )
 
 
+def _render_footer() -> None:
+    st.markdown(
+        f"""
+        <div class="dev-footer">
+            <div>
+                <strong>🎓 Capstone Exhibition AI Evaluator</strong><br>
+                <span style="color:#cbd5e1;">Developed by <strong>{DEVELOPER_NAME}</strong></span>
+            </div>
+            <div>
+                <a class="wa-btn" href="{WHATSAPP_URL}" target="_blank">
+                    💬 Contact WhatsApp: {WHATSAPP_DISPLAY}
+                </a>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def main() -> None:
     api_key_override, model_name, language, team_members = _render_sidebar()
     is_arabic = language.startswith("Arabic")
@@ -633,82 +810,111 @@ def main() -> None:
         """
         <div class="hero-banner">
             <h1>🎓 Capstone Exhibition AI Evaluator</h1>
-            <p>Upload your Project Poster and Team Presentation to receive an official 2024–2025 rubric scorecard, individual coaching, and tailored Judge Q&A practice.</p>
+            <p>Evaluate your Project Poster alone, your Team Presentation alone, or both together against the Official Capstone Exhibition Rubric (2024–2025).</p>
+            <div class="hero-chip-row">
+                <span class="hero-chip">📄 Poster Only (90%)</span>
+                <span class="hero-chip">🎬 Video / Audio Only (10% + Coaching)</span>
+                <span class="hero-chip">🎓 Full Poster + Video (100%)</span>
+                <span class="hero-chip">🏛️ AI Judge Q&A Simulator</span>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    with st.container(border=True):
-        st.subheader("📤 Upload Project Materials")
-        up_col1, up_col2 = st.columns(2)
+    st.subheader("📤 Separate Upload Sections (Choose One or Both)")
+    up_col1, up_col2 = st.columns(2)
 
-        with up_col1:
+    with up_col1:
+        with st.container(border=True):
+            st.markdown("### 📄 Section 1: Project Poster")
+            st.caption("Upload alone for a Poster-Only evaluation, or combine with Section 2 for a full 100% evaluation.")
             poster_upload = st.file_uploader(
-                "1. Project Poster (PNG, JPG, JPEG, or PDF)",
+                "Upload Poster (PNG, JPG, JPEG, or PDF)",
                 type=["png", "jpg", "jpeg", "pdf"],
+                key="poster_uploader",
                 help="High-resolution image or PDF of your Capstone exhibition poster.",
             )
             if poster_upload and poster_upload.name.lower().endswith((".png", ".jpg", ".jpeg")):
                 with st.expander("Preview Uploaded Poster"):
                     st.image(poster_upload.getvalue(), use_container_width=True)
 
-        with up_col2:
-            pres_mode = st.radio(
-                "2. Evaluation Mode",
+    with up_col2:
+        with st.container(border=True):
+            st.markdown("### 🎬 Section 2: Team Presentation")
+            st.caption("Upload alone to evaluate Presentation Skills & Individual Coaching, or combine with Section 1.")
+            pres_format = st.radio(
+                "Presentation File Type",
                 options=[
-                    "Poster Only (No Video/Audio)",
                     "Video Presentation (MP4 / MOV / WEBM)",
                     "Audio-Only Mode (MP3 / WAV / M4A — Low Bandwidth)",
                 ],
-                index=1,
+                horizontal=True,
             )
-            poster_only_selected = pres_mode.startswith("Poster Only")
-            pres_upload = None
-            if poster_only_selected:
-                st.info(
-                    "📄 **Poster-Only Mode:** Evaluates all 9 poster rubric criteria (90% weight, "
-                    "normalized to 100%), visual layout, Prototype/Portfolio readiness, and generates 5 Judge Q&A questions."
-                )
-            else:
-                allowed_pres_types = (
-                    ["mp4", "mov", "webm"] if pres_mode.startswith("Video") else ["mp3", "wav", "m4a"]
-                )
-                pres_upload = st.file_uploader(
-                    "Upload Presentation File",
-                    type=allowed_pres_types,
-                    help="Large videos (>20 MB) are automatically compressed to 480p if ffmpeg is available.",
-                )
+            allowed_pres_types = (
+                ["mp4", "mov", "webm"] if pres_format.startswith("Video") else ["mp3", "wav", "m4a"]
+            )
+            pres_upload = st.file_uploader(
+                "Upload Presentation Recording",
+                type=allowed_pres_types,
+                key="pres_uploader",
+                help="Large videos (>20 MB) are automatically compressed to 480p if ffmpeg is available.",
+            )
 
-        force_refresh = st.checkbox(
-            "Force fresh AI re-evaluation (ignore deterministic cache)",
-            value=False,
-            help="By default, re-uploading the exact same poster/settings returns the cached result so your score stays 100% consistent.",
+    has_poster = poster_upload is not None
+    has_pres = pres_upload is not None
+
+    if has_poster and has_pres:
+        detected_scope: Optional[EvaluationScope] = (
+            "full_audio" if pres_format.startswith("Audio") else "full_video"
         )
-
-        ready_to_run = bool(poster_upload) and (poster_only_selected or bool(pres_upload))
-        run_clicked = st.button(
-            "🚀 Run Capstone Exhibition Evaluation",
-            type="primary",
-            use_container_width=True,
-            disabled=not ready_to_run,
+        scope_msg = "🎓 Active Mode: <strong>Full Capstone Evaluation</strong> (Poster + Presentation = 100%)"
+    elif has_poster:
+        detected_scope = "poster_only"
+        scope_msg = "📄 Active Mode: <strong>Poster-Only Evaluation</strong> (Criteria 1–9, 90% weight normalized to 100%)"
+    elif has_pres:
+        detected_scope = (
+            "presentation_audio_only"
+            if pres_format.startswith("Audio")
+            else "presentation_video_only"
         )
+        scope_msg = "🎤 Active Mode: <strong>Presentation-Only Evaluation</strong> (Criterion 10 Presentation Skills + Individual Speaker Coaching + Anti-Monopoly Check)"
+    else:
+        detected_scope = None
+        scope_msg = "⬆️ Upload a <strong>Poster</strong> in Section 1, a <strong>Presentation</strong> in Section 2, or <strong>Both</strong> to begin."
 
-    with st.expander("📜 View Official Capstone Exhibition Rubric (`official_rubric.md`)"):
-        st.markdown(load_official_rubric())
+    st.markdown(f'<div class="mode-banner">{scope_msg}</div>', unsafe_allow_html=True)
 
-    if run_clicked and ready_to_run and poster_upload:
+    run_clicked = st.button(
+        "🚀 Run Precise Capstone Evaluation",
+        type="primary",
+        use_container_width=True,
+        disabled=(detected_scope is None),
+    )
+
+    rubric_text = load_official_rubric()
+    with st.expander("📜 View Official Capstone Exhibition Rubric (2024–2025) — Exact File"):
+        st.download_button(
+            label="📥 Download Official Rubric (.md)",
+            data=rubric_text.encode("utf-8"),
+            file_name="official_rubric.md",
+            mime="text/markdown",
+        )
+        st.markdown(rubric_text, unsafe_allow_html=True)
+
+    if run_clicked and detected_scope is not None:
         poster_media: Optional[ProcessedMedia] = None
         pres_media: Optional[ProcessedMedia] = None
 
-        with st.status("Preparing & evaluating your Capstone submission...", expanded=True) as status:
+        with st.status("Running fresh precision evaluation...", expanded=True) as status:
             try:
-                status.write("📄 Validating and preparing project poster...")
-                poster_media = prepare_poster(poster_upload.name, poster_upload.getvalue())
-                for note in poster_media.notes:
-                    status.write(f"ℹ️ {note}")
+                if poster_upload is not None:
+                    status.write("📄 Validating and preparing project poster...")
+                    poster_media = prepare_poster(poster_upload.name, poster_upload.getvalue())
+                    for note in poster_media.notes:
+                        status.write(f"ℹ️ {note}")
 
-                if not poster_only_selected and pres_upload is not None:
+                if pres_upload is not None:
                     status.write("🎬 Processing presentation recording (compressing large video if needed)...")
                     pres_media = prepare_presentation(pres_upload.name, pres_upload.getvalue())
                     for note in pres_media.notes:
@@ -722,15 +928,18 @@ def main() -> None:
                     api_key=api_key_override,
                     model_name=model_name,
                     status_callback=lambda msg: status.write(f"☁️ {msg}"),
-                    use_cache=not force_refresh,
                 )
 
                 st.session_state["evaluation"] = evaluation
                 st.session_state["eval_language"] = language
                 st.session_state["eval_team_members"] = team_members
-                st.session_state["eval_is_poster_only"] = poster_only_selected
+                st.session_state["eval_scope"] = detected_scope
                 st.session_state["qa_feedback"] = {}
                 status.update(label="✅ Evaluation complete!", state="complete", expanded=False)
+
+                st.toast("Evaluation complete!", icon="🎓")
+                if evaluation.overall_score >= 85:
+                    st.balloons()
 
             except MissingApiKeyError as exc:
                 status.update(label="Missing API Key", state="error", expanded=True)
@@ -755,7 +964,7 @@ def main() -> None:
     evaluation: Optional[CapstoneEvaluation] = st.session_state.get("evaluation")
     if evaluation:
         eval_lang = st.session_state.get("eval_language", language)
-        eval_is_poster_only = bool(st.session_state.get("eval_is_poster_only", False))
+        eval_scope = st.session_state.get("eval_scope", "full_video")
         eval_is_arabic = eval_lang.startswith("Arabic")
         if eval_is_arabic != is_arabic:
             _inject_styles(eval_is_arabic)
@@ -766,15 +975,19 @@ def main() -> None:
             language=eval_lang,
             team_members=st.session_state.get("eval_team_members", team_members),
             qa_feedback=qa_feedback,
-            is_poster_only=eval_is_poster_only,
+            scope=eval_scope,
         )
 
         export_col1, export_col2 = st.columns([3, 1])
         with export_col1:
-            if eval_is_poster_only:
-                poster_pts = _poster_points_sum(evaluation)
+            if _is_poster_only(eval_scope):
                 st.success(
-                    f"Poster-Only Evaluation ready — Poster Score: **{poster_pts:.1f}/90 ({evaluation.overall_score}%)** "
+                    f"Poster-Only Evaluation ready — Poster Score: **{_poster_points_sum(evaluation):.1f}/90 ({evaluation.overall_score}%)** "
+                    f"({evaluation.overall_proficiency})"
+                )
+            elif _is_presentation_only(eval_scope):
+                st.success(
+                    f"Presentation-Only Evaluation ready — Presentation Score: **{_presentation_points_sum(evaluation):.1f}/10 ({evaluation.overall_score}%)** "
                     f"({evaluation.overall_proficiency})"
                 )
             else:
@@ -800,11 +1013,11 @@ def main() -> None:
             ]
         )
         with tab1:
-            _render_tab_scorecard(evaluation, eval_is_arabic, is_poster_only=eval_is_poster_only)
+            _render_tab_scorecard(evaluation, eval_is_arabic, scope=eval_scope)
         with tab2:
-            _render_tab_coaching(evaluation, eval_is_arabic, is_poster_only=eval_is_poster_only)
+            _render_tab_coaching(evaluation, eval_is_arabic, scope=eval_scope)
         with tab3:
-            _render_tab_insights(evaluation, eval_is_arabic)
+            _render_tab_insights(evaluation, eval_is_arabic, scope=eval_scope)
         with tab4:
             _render_tab_judge_qa(
                 evaluation=evaluation,
@@ -813,6 +1026,8 @@ def main() -> None:
                 model_name=model_name,
                 is_arabic=eval_is_arabic,
             )
+
+    _render_footer()
 
 
 if __name__ == "__main__":
