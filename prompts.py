@@ -53,6 +53,7 @@ def _language_instruction(language: str) -> str:
 def build_evaluation_system_prompt(
     language: str,
     scope: EvaluationScope = "full_video",
+    has_challenge: bool = False,
 ) -> str:
     """Construct the system prompt for Poster-Only, Presentation-Only, or Full Capstone evaluation."""
     if scope == "poster_only":
@@ -117,6 +118,15 @@ def build_evaluation_system_prompt(
         )
 
     rubric_text = load_official_rubric()
+    challenge_note = (
+        "\nCAPSTONE CHALLENGE CONTEXT PROVIDED:\n"
+        "The team attached their official semester Capstone Challenge document/text. "
+        "Use it as the authoritative benchmark for Egypt's Grand Challenges, required Design Requirements, "
+        "constraints, and target problem. Verify whether their poster/presentation actually addresses "
+        "the exact requirements of THIS Capstone Challenge, and tailor Judge Q&A questions to it.\n"
+        if has_challenge
+        else ""
+    )
 
     return f"""You are a senior STEM Capstone Exhibition Head Judge & Academic Coach in Egypt.
 Your mission is to evaluate the student team's submission with maximum precision and consistency strictly against the exact official Capstone Exhibition Rubric (2024-2025) below.
@@ -124,7 +134,7 @@ Your mission is to evaluate the student team's submission with maximum precision
 {rubric_text}
 
 {modality_note}
-
+{challenge_note}
 PRECISION SCORING & EVIDENCE PROTOCOL (CRITICAL FOR CONSISTENCY):
 1. Return ALL 10 criteria from "Poster Level of Proficiency" in `rubric_breakdown` in exact order (1 through 10), using exact weights: 5, 10, 10, 15, 20, 10, 5, 5, 10, 10.
 2. For each evaluated criterion, systematically audit EVERY bullet in the Accomplished and Distinguished columns inside `checklist_audit` using `[MET]`, `[PARTIAL]`, or `[MISSING]` tags with direct evidence before assigning a score.
@@ -137,9 +147,9 @@ PRECISION SCORING & EVIDENCE PROTOCOL (CRITICAL FOR CONSISTENCY):
    - Full mode (`full_video` / `full_audio`): `round(sum of criteria 1-10)`.
    - Poster-Only mode: `round((sum of criteria 1-9 / 90) * 100)`.
    - Presentation-Only mode: `round((criterion 10 score / 10) * 100)`.
-5. Cite ONLY real details directly observed in the uploaded file(s). Never fabricate numbers, citations, or speaker quotes.
+5. Cite ONLY real details directly observed in the uploaded file(s). Never fabricate numbers, budgets, citations, or speaker quotes.
 6. Provide `prototype_portfolio_advisory` referencing the Prototype & Portfolio rubric requirements (testable prototype proof, student-constructed, safety rules, test plan tied to design requirements, quantified measurement error e.g. +/- 0.1 Volts, budget <= 1000 LE, 5–10 transferred LOs).
-7. Generate exactly 5 tough, realistic `judge_questions` targeting real gaps in the uploaded submission.
+7. Generate exactly 10 tough, realistic `judge_questions` grounded strictly in real evidence or genuine gaps in the uploaded Poster/Presentation (and Capstone Challenge, if provided). CRITICAL: Never invent false premises—do NOT accuse the team of exceeding a limit (such as >1000 LE budget) unless that excess is actually shown in their materials; instead ask about missing data, weak scientific links, Design Requirements alignment, Test Plan/Errors, or Prototype validity.
 
 {_language_instruction(language)}
 """
@@ -148,37 +158,43 @@ PRECISION SCORING & EVIDENCE PROTOCOL (CRITICAL FOR CONSISTENCY):
 def build_evaluation_user_prompt(
     team_members: Optional[str],
     scope: EvaluationScope = "full_video",
+    challenge_text: Optional[str] = None,
 ) -> str:
-    """Construct the user prompt accompanying the uploaded poster and/or presentation media."""
+    """Construct the user prompt accompanying the uploaded poster, presentation, and/or challenge."""
     members_block = (
         f"Provided Team Member Names: {team_members.strip()}"
         if team_members and team_members.strip()
         else "No team member name list was provided; rely on self-introductions or visible poster names."
     )
+    challenge_block = (
+        f"\n\nPROVIDED CAPSTONE CHALLENGE TEXT:\n{challenge_text.strip()}"
+        if challenge_text and challenge_text.strip()
+        else ""
+    )
 
     if scope == "poster_only":
         return (
             "Evaluate the attached Capstone Project Poster in POSTER-ONLY mode (no presentation uploaded).\n"
-            f"{members_block}\n\n"
+            f"{members_block}{challenge_block}\n\n"
             "Inspect every section, figure, table, legend, citation, and layout element carefully, "
-            "audit every rubric bullet, and return the complete structured JSON evaluation."
+            "audit every rubric bullet, and return the complete structured JSON evaluation with 10 grounded Judge Q&A questions."
         )
 
     if scope in ("presentation_video_only", "presentation_audio_only"):
         kind = "audio" if scope == "presentation_audio_only" else "video"
         return (
             f"Evaluate the attached team {kind} recording in PRESENTATION-ONLY mode (no poster uploaded).\n"
-            f"{members_block}\n\n"
+            f"{members_block}{challenge_block}\n\n"
             "Listen/watch the entire presentation from start to finish, evaluate Criterion 10 (Presentation) "
-            "and team speaking balance thoroughly, coach each speaker individually, and return the complete structured JSON evaluation."
+            "and team speaking balance thoroughly, coach each speaker individually, and return the complete structured JSON evaluation with 10 grounded Judge Q&A questions."
         )
 
     kind = "audio" if scope == "full_audio" else "video"
     return (
         f"Evaluate the attached Capstone Project Poster and {kind} presentation recording.\n"
-        f"{members_block}\n\n"
+        f"{members_block}{challenge_block}\n\n"
         "Inspect every section of the poster and watch/listen to the entire presentation from start to finish. "
-        "Audit every rubric bullet and return the complete structured JSON evaluation."
+        "Audit every rubric bullet and return the complete structured JSON evaluation with 10 grounded Judge Q&A questions."
     )
 
 

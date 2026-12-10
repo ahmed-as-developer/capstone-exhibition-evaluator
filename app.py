@@ -44,6 +44,7 @@ from media_processor import (
     MediaProcessingError,
     ProcessedMedia,
     cleanup_temp_files,
+    prepare_challenge,
     prepare_poster,
     prepare_presentation,
 )
@@ -715,10 +716,10 @@ def _render_tab_judge_qa(
 ) -> None:
     """Tab 4: Interactive AI Judge Q&A Simulator with text, mic, & audio file fallback."""
     rtl_cls = "rtl-text" if is_arabic else ""
-    st.subheader("🏛️ Capstone Judge Q&A Simulator")
+    st.subheader("🏛️ Capstone Judge Q&A Simulator (10 Questions)")
     st.caption(
-        "Practice defending your project against 5 tough judge questions tailored to your submission. "
-        "Type your answer, record via microphone, or upload an audio clip."
+        "Practice defending your project against 10 tough judge questions grounded in your submission "
+        "(and Capstone Challenge, if uploaded). Type your answer, record via microphone, or upload an audio clip."
     )
 
     qa_feedback: dict[int, JudgeAnswerFeedback] = st.session_state.setdefault("qa_feedback", {})
@@ -843,22 +844,23 @@ def main() -> None:
                 <span class="hero-chip">📄 Poster Only (90%)</span>
                 <span class="hero-chip">🎬 Video / Audio Only (10% + Coaching)</span>
                 <span class="hero-chip">🎓 Full Poster + Video (100%)</span>
-                <span class="hero-chip">🏛️ AI Judge Q&A Simulator</span>
+                <span class="hero-chip">📋 Capstone Challenge Grounding</span>
+                <span class="hero-chip">🏛️ 10-Question AI Judge Q&A</span>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.subheader("📤 Separate Upload Sections (Choose One or Both)")
-    up_col1, up_col2 = st.columns(2)
+    st.subheader("📤 Upload Sections (Mix & Match Any Combination)")
+    up_col1, up_col2, up_col3 = st.columns(3)
 
     with up_col1:
         with st.container(border=True):
-            st.markdown("### 📄 Section 1: Project Poster")
-            st.caption("Upload alone for a Poster-Only evaluation, or combine with Section 2 for a full 100% evaluation.")
+            st.markdown("### 📄 1. Project Poster")
+            st.caption("Optional if evaluating Video/Audio only.")
             poster_upload = st.file_uploader(
-                "Upload Poster (PNG, JPG, JPEG, or PDF)",
+                "Upload Poster (PNG, JPG, JPEG, PDF)",
                 type=["png", "jpg", "jpeg", "pdf"],
                 key="poster_uploader",
                 help="High-resolution image or PDF of your Capstone exhibition poster.",
@@ -869,13 +871,13 @@ def main() -> None:
 
     with up_col2:
         with st.container(border=True):
-            st.markdown("### 🎬 Section 2: Team Presentation")
-            st.caption("Upload alone to evaluate Presentation Skills & Individual Coaching, or combine with Section 1.")
+            st.markdown("### 🎬 2. Team Presentation")
+            st.caption("Optional if evaluating Poster only.")
             pres_format = st.radio(
                 "Presentation File Type",
                 options=[
-                    "Video Presentation (MP4 / MOV / WEBM)",
-                    "Audio-Only Mode (MP3 / WAV / M4A — Low Bandwidth)",
+                    "Video (MP4 / MOV / WEBM)",
+                    "Audio-Only (MP3 / WAV / M4A)",
                 ],
                 horizontal=True,
             )
@@ -889,27 +891,46 @@ def main() -> None:
                 help="Large videos (>20 MB) are automatically compressed to 480p if ffmpeg is available.",
             )
 
+    with up_col3:
+        with st.container(border=True):
+            st.markdown("### 📋 3. Capstone Challenge")
+            st.caption("Optional — helps the AI ground rubric & 10 Judge Q&As in your exact challenge.")
+            challenge_upload = st.file_uploader(
+                "Upload Challenge (PDF, Image, TXT)",
+                type=["pdf", "png", "jpg", "jpeg", "txt"],
+                key="challenge_uploader",
+                help="Upload your semester Capstone Challenge brief so the AI knows the exact constraints and requirements.",
+            )
+            challenge_text_input = st.text_area(
+                "Or paste Challenge text (optional)",
+                height=90,
+                key="challenge_text_input",
+                placeholder="Paste key Capstone Challenge requirements or constraints here...",
+            )
+
     has_poster = poster_upload is not None
     has_pres = pres_upload is not None
+    has_challenge = bool(challenge_upload is not None or (challenge_text_input and challenge_text_input.strip()))
+    chal_badge = " + 📋 Capstone Challenge" if has_challenge else ""
 
     if has_poster and has_pres:
         detected_scope: Optional[EvaluationScope] = (
             "full_audio" if pres_format.startswith("Audio") else "full_video"
         )
-        scope_msg = "🎓 Active Mode: <strong>Full Capstone Evaluation</strong> (Poster + Presentation = 100%)"
+        scope_msg = f"🎓 Active Mode: <strong>Full Capstone Evaluation</strong> (Poster + Presentation{chal_badge})"
     elif has_poster:
         detected_scope = "poster_only"
-        scope_msg = "📄 Active Mode: <strong>Poster-Only Evaluation</strong> (Criteria 1–9, 90% weight normalized to 100%)"
+        scope_msg = f"📄 Active Mode: <strong>Poster-Only Evaluation</strong> (Criteria 1–9, 90% weight normalized to 100%{chal_badge})"
     elif has_pres:
         detected_scope = (
             "presentation_audio_only"
             if pres_format.startswith("Audio")
             else "presentation_video_only"
         )
-        scope_msg = "🎤 Active Mode: <strong>Presentation-Only Evaluation</strong> (Criterion 10 Presentation Skills + Individual Speaker Coaching + Anti-Monopoly Check)"
+        scope_msg = f"🎤 Active Mode: <strong>Presentation-Only Evaluation</strong> (Criterion 10 Presentation Skills + Coaching{chal_badge})"
     else:
         detected_scope = None
-        scope_msg = "⬆️ Upload a <strong>Poster</strong> in Section 1, a <strong>Presentation</strong> in Section 2, or <strong>Both</strong> to begin."
+        scope_msg = "⬆️ Upload a <strong>Poster</strong> (Section 1), a <strong>Presentation</strong> (Section 2), or <strong>Both</strong> (with optional Capstone Challenge in Section 3)."
 
     st.markdown(f'<div class="mode-banner">{scope_msg}</div>', unsafe_allow_html=True)
 
@@ -943,9 +964,18 @@ def main() -> None:
     if run_clicked and detected_scope is not None:
         poster_media: Optional[ProcessedMedia] = None
         pres_media: Optional[ProcessedMedia] = None
+        challenge_media: Optional[ProcessedMedia] = None
 
         with st.status("Running fresh precision evaluation...", expanded=True) as status:
             try:
+                if challenge_upload is not None:
+                    status.write("📋 Preparing Capstone Challenge document...")
+                    challenge_media = prepare_challenge(
+                        challenge_upload.name, challenge_upload.getvalue()
+                    )
+                    for note in challenge_media.notes:
+                        status.write(f"ℹ️ {note}")
+
                 if poster_upload is not None:
                     status.write("📄 Validating and preparing project poster...")
                     poster_media = prepare_poster(poster_upload.name, poster_upload.getvalue())
@@ -961,6 +991,8 @@ def main() -> None:
                 evaluation = evaluate_capstone(
                     poster_media=poster_media,
                     presentation_media=pres_media,
+                    challenge_media=challenge_media,
+                    challenge_text=challenge_text_input or None,
                     language=language,
                     team_members=team_members,
                     api_key=api_key_override,
@@ -993,6 +1025,8 @@ def main() -> None:
                 st.error(f"⚠️ {exc}")
             finally:
                 temp_paths = []
+                if challenge_media:
+                    temp_paths.extend(challenge_media.temp_paths)
                 if poster_media:
                     temp_paths.extend(poster_media.temp_paths)
                 if pres_media:

@@ -13,6 +13,7 @@ from typing import Iterable, Optional
 from PIL import Image, UnidentifiedImageError
 
 POSTER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".pdf"}
+CHALLENGE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".txt"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a"}
 
@@ -29,6 +30,7 @@ MIME_OVERRIDES = {
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
     ".m4a": "audio/mp4",
+    ".txt": "text/plain",
 }
 
 
@@ -160,6 +162,39 @@ def prepare_poster(filename: str, data: bytes) -> ProcessedMedia:
         original_size_mb=orig_mb,
         processed_size_mb=orig_mb,
         notes=notes,
+        temp_paths=temp_paths,
+    )
+
+
+def prepare_challenge(filename: str, data: bytes) -> ProcessedMedia:
+    """Validate and prepare a Capstone Challenge document (PDF, PNG, JPG, JPEG, or TXT)."""
+    if not data:
+        raise MediaProcessingError("The uploaded Capstone Challenge file is empty.")
+
+    ext = _get_extension(filename)
+    if ext not in CHALLENGE_EXTENSIONS:
+        raise MediaProcessingError(
+            f"Unsupported challenge format '{ext}'. Please upload PDF, PNG, JPG, JPEG, or TXT."
+        )
+
+    orig_mb = len(data) / (1024 * 1024)
+    raw_path = _write_temp_bytes(data, suffix=ext)
+    temp_paths = [raw_path]
+
+    if ext in {".png", ".jpg", ".jpeg"}:
+        try:
+            with Image.open(raw_path) as img:
+                img.verify()
+        except (UnidentifiedImageError, OSError) as exc:
+            cleanup_temp_files(temp_paths)
+            raise MediaProcessingError(f"Invalid or corrupted challenge image: {exc}") from exc
+
+    return ProcessedMedia(
+        file_path=raw_path,
+        mime_type=_resolve_mime_type(filename, "application/pdf"),
+        original_size_mb=orig_mb,
+        processed_size_mb=orig_mb,
+        notes=["Capstone Challenge document attached for grounded evaluation & Judge Q&A."],
         temp_paths=temp_paths,
     )
 

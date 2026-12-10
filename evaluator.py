@@ -125,7 +125,7 @@ class CapstoneEvaluation(BaseModel):
         ...,
         description="Ungraded advisory reminders on prototype proof, safety, <=1000 LE budget, +/- error, and 5-10 LOs.",
     )
-    judge_questions: list[JudgeQuestion] = Field(..., min_length=5, max_length=5)
+    judge_questions: list[JudgeQuestion] = Field(..., min_length=10, max_length=10)
 
 
 class JudgeAnswerFeedback(BaseModel):
@@ -394,13 +394,15 @@ def determine_evaluation_scope(
 def evaluate_capstone(
     poster_media: Optional[ProcessedMedia] = None,
     presentation_media: Optional[ProcessedMedia] = None,
+    challenge_media: Optional[ProcessedMedia] = None,
+    challenge_text: Optional[str] = None,
     language: str = "Arabic (with English STEM terms)",
     team_members: Optional[str] = None,
     api_key: Optional[str] = None,
     model_name: Optional[str] = None,
     status_callback: Optional[Callable[[str], None]] = None,
 ) -> CapstoneEvaluation:
-    """Upload poster and/or presentation to Gemini File API, run fresh precise evaluation, and delete remote files."""
+    """Upload poster, presentation, and/or Capstone Challenge to Gemini File API, run evaluation, and delete remote files."""
     scope = determine_evaluation_scope(poster_media, presentation_media)
     resolved_key = resolve_api_key(api_key)
     resolved_model = resolve_model_name(model_name)
@@ -410,6 +412,7 @@ def evaluate_capstone(
 
     try:
         contents: list = []
+        merged_challenge_text = (challenge_text or "").strip()
 
         # Attach official_rubric.pdf directly if present in the project folder.
         if RUBRIC_PDF_PATH.exists():
@@ -419,6 +422,26 @@ def evaluate_capstone(
                     mime_type="application/pdf",
                 )
             )
+
+        if challenge_media is not None:
+            if challenge_media.mime_type == "text/plain":
+                file_txt = challenge_media.file_path.read_text(encoding="utf-8", errors="ignore").strip()
+                if file_txt:
+                    merged_challenge_text = (
+                        f"{merged_challenge_text}\n\n{file_txt}".strip()
+                        if merged_challenge_text
+                        else file_txt
+                    )
+            else:
+                challenge_file = _upload_and_wait(
+                    client,
+                    challenge_media,
+                    display_name="capstone_challenge",
+                    timeout_seconds=120,
+                    status_callback=status_callback,
+                )
+                remote_files.append(challenge_file)
+                contents.append(challenge_file)
 
         if poster_media is not None:
             poster_file = _upload_and_wait(
@@ -450,17 +473,21 @@ def evaluate_capstone(
                 "full_video": "poster & video presentation",
                 "full_audio": "poster & audio presentation",
             }
+            chal_suffix = " + Capstone Challenge" if (challenge_media or merged_challenge_text) else ""
             status_callback(
-                f"Analyzing {scope_labels[scope]} against Official Rubric using {resolved_model}..."
+                f"Analyzing {scope_labels[scope]}{chal_suffix} against Official Rubric using {resolved_model}..."
             )
 
+        has_challenge = bool(challenge_media is not None or merged_challenge_text)
         system_prompt = build_evaluation_system_prompt(
             language=language,
             scope=scope,
+            has_challenge=has_challenge,
         )
         user_prompt = build_evaluation_user_prompt(
             team_members=team_members,
             scope=scope,
+            challenge_text=merged_challenge_text or None,
         )
         contents.append(user_prompt)
 
